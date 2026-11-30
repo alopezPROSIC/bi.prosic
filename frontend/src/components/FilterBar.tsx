@@ -18,7 +18,32 @@ export function FilterBar() {
   const lockedWh = opts?.scope?.warehouse_id ?? null;
   const lockedBr = opts?.scope?.branch_id ?? null;
 
+  // Fichas de lo que se aparta de lo normal (como la barra de selecciones de Qlik): cada una se quita con ×.
+  const defPreset: PresetKey = isHist ? "all" : "this_month";
+  const fmt = (d: string) => d.split("-").reverse().join("/");
+  const chips: { key: string; label: string; clear: () => void }[] = [];
+  if (state.preset !== defPreset)
+    chips.push({
+      key: "periodo",
+      label: state.preset === "custom" ? `${fmt(state.dateFrom)} – ${fmt(state.dateTo)}` : PRESETS.find((p) => p.key === state.preset)?.label ?? "",
+      clear: () => setPreset(defPreset),
+    });
+  const company = (opts?.companies.length ?? 0) > 1 ? opts?.companies.find((c) => c.id === state.companyId) : undefined;
+  if (company) chips.push({ key: "cia", label: company.name, clear: () => update({ companyId: null, warehouseId: null }) });
+  const branch = lockedBr === null ? opts?.branches.find((b) => b.id === state.branchId) : undefined;
+  if (branch) chips.push({ key: "suc", label: branch.name, clear: () => update({ branchId: null }) });
+  const wh = lockedWh === null && !noWarehouse ? opts?.warehouses.find((w) => w.id === state.warehouseId) : undefined;
+  if (wh) chips.push({ key: "alm", label: wh.name, clear: () => update({ warehouseId: null }) });
+  if (state.iva === "con") chips.push({ key: "iva", label: "Con IVA", clear: () => update({ iva: "sin" }) });
+  if (state.compare !== "previous")
+    chips.push({ key: "cmp", label: state.compare === "year" ? "Contra año anterior" : "Sin comparación", clear: () => update({ compare: "previous" }) });
+  const clearAll = () => {
+    update({ companyId: null, warehouseId: null, branchId: null, iva: "sin", compare: "previous" });
+    setPreset(defPreset);
+  };
+
   return (
+    <div className="space-y-2">
     <div className="flex flex-wrap items-end gap-2 text-sm" role="group" aria-label="Filtros globales">
       <label className="flex flex-col gap-0.5">
         <span className="text-xs text-ink-2">Periodo</span>
@@ -113,6 +138,25 @@ export function FilterBar() {
           <option value="none">Sin comparación</option>
         </select>
       </label>
+    </div>
+    {chips.length > 0 && (
+      <div className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="Filtros activos">
+        <span className="text-ink-2">Filtrando:</span>
+        {chips.map((c) => (
+          <span key={c.key} className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent/10 py-0.5 pl-2.5 pr-1 font-medium text-ink">
+            {c.label}
+            <button type="button" onClick={c.clear} className="rounded-full px-1 text-ink-2 hover:bg-accent/20 hover:text-ink" aria-label={`Quitar filtro ${c.label}`} title="Quitar">
+              ×
+            </button>
+          </span>
+        ))}
+        {chips.length > 1 && (
+          <button type="button" onClick={clearAll} className="ml-1 text-ink-2 underline-offset-2 hover:text-ink hover:underline">
+            Limpiar todo
+          </button>
+        )}
+      </div>
+    )}
     </div>
   );
 }

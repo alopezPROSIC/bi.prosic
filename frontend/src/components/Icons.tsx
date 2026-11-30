@@ -16,8 +16,15 @@ const base = (props: P) => ({
 
 export const IconSales = (p: P) => (
   <svg {...base(p)}>
-    <path d="M3 3v18h18" />
-    <path d="m7 15 4-4 3 3 5-6" />
+    <path d="M3 21h18" />
+    <path d="M6 17v-5M11 17V7M16 17v-8M21 17V4" />
+  </svg>
+);
+export const IconTarget = (p: P) => (
+  <svg {...base(p)}>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="12" r="5" />
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" />
   </svg>
 );
 export const IconRental = (p: P) => (
@@ -125,9 +132,9 @@ export const IconHistory = (p: P) => (
 );
 export const IconForecast = (p: P) => (
   <svg {...base(p)}>
-    <path d="M3 3v18h18" />
-    <path d="m7 14 3-3 3 2 3-4" />
-    <path d="M16 9l4-3" strokeDasharray="2 2" />
+    <path d="M3 17l4-4 3 2 4-5" />
+    <path d="M14 10l3-2 4-3" strokeDasharray="2 2.2" />
+    <path d="M14 4v16" strokeDasharray="1.5 2.5" />
   </svg>
 );
 export const IconExternal = (p: P) => (

@@ -6,29 +6,49 @@ import { BrandLogo } from "./BrandLogo";
 import { FilterBar } from "./FilterBar";
 import { canSee } from "../lib/permissions";
 import type { ModuleName, Permission } from "../types/api";
-import { IconCart, IconCommission, IconUsers, IconDatabase, IconForecast, IconGauge, IconHistory, IconShield, IconMenu, IconMoon, IconRental, IconSales, IconSpark, IconSun, IconWrench } from "./Icons";
+import { IconCart, IconCommission, IconTarget, IconUsers, IconDatabase, IconForecast, IconGauge, IconHistory, IconShield, IconMenu, IconMoon, IconRental, IconSales, IconSpark, IconSun, IconWrench } from "./Icons";
 
-const NAV: { to: string; label: string; Icon: typeof IconSales; module?: Permission; modules?: ModuleName[]; ai?: boolean; admin?: boolean }[] = [
-  { to: "/ventas", label: "Ventas y facturación", Icon: IconSales, module: "ventas" },
-  { to: "/vendedores", label: "Vendedores", Icon: IconUsers, module: "ventas" },
-  { to: "/comisiones", label: "Comisiones", Icon: IconCommission, module: "comisiones" },
-  { to: "/metas", label: "Metas de comisiones", Icon: IconCommission, module: "metas" },
-  { to: "/ocupacion", label: "Ocupación diaria", Icon: IconGauge, modules: ["rentas", "historico"] },
-  { to: "/rentas", label: "Rentas e inventario", Icon: IconRental, module: "rentas" },
-  { to: "/historico", label: "Histórico de flota", Icon: IconHistory, module: "historico" },
-  { to: "/mantenimiento", label: "Mantenimiento", Icon: IconWrench, module: "mantenimiento" },
-  { to: "/compras", label: "Compras", Icon: IconCart, module: "compras" },
-  { to: "/pronostico", label: "Pronóstico", Icon: IconForecast, module: "pronostico" },
-  { to: "/datos", label: "Datos de Odoo", Icon: IconDatabase, module: "datos" },
-  { to: "/asistente", label: "Asistente IA", Icon: IconSpark, ai: true },
-  { to: "/admin", label: "Administración", Icon: IconShield, admin: true },
+type NavItem = {
+  to: string;
+  label: string;
+  Icon: typeof IconSales;
+  group: string;
+  module?: Permission;
+  modules?: ModuleName[];
+  ai?: boolean;
+  /** Sub-opción: va sangrada bajo `parent` si el usuario ve el padre; si no, sale como opción normal. */
+  parent?: string;
+};
+
+// Agrupado como «app → hojas» (Qlik): Comercial, Flota, Operación y análisis. Administración va aparte, abajo.
+const NAV: NavItem[] = [
+  { to: "/ventas", label: "Ventas y facturación", Icon: IconSales, group: "Comercial", module: "ventas" },
+  { to: "/vendedores", label: "Vendedores", Icon: IconUsers, group: "Comercial", module: "ventas" },
+  { to: "/comisiones", label: "Comisiones", Icon: IconCommission, group: "Comercial", module: "comisiones" },
+  { to: "/metas", label: "Metas de comisiones", Icon: IconTarget, group: "Comercial", module: "metas", parent: "/comisiones" },
+  { to: "/ocupacion", label: "Ocupación diaria", Icon: IconGauge, group: "Flota", modules: ["rentas", "historico"] },
+  { to: "/rentas", label: "Rentas e inventario", Icon: IconRental, group: "Flota", module: "rentas" },
+  { to: "/historico", label: "Histórico de flota", Icon: IconHistory, group: "Flota", module: "historico" },
+  { to: "/mantenimiento", label: "Mantenimiento", Icon: IconWrench, group: "Flota", module: "mantenimiento" },
+  { to: "/compras", label: "Compras", Icon: IconCart, group: "Operación y análisis", module: "compras" },
+  { to: "/pronostico", label: "Pronóstico", Icon: IconForecast, group: "Operación y análisis", module: "pronostico" },
+  { to: "/datos", label: "Datos de Odoo", Icon: IconDatabase, group: "Operación y análisis", module: "datos" },
+  { to: "/asistente", label: "Asistente IA", Icon: IconSpark, group: "Operación y análisis", ai: true },
 ];
+const ADMIN_NAV = { to: "/admin", label: "Administración", Icon: IconShield };
+
+const navClass = (sub: boolean) => ({ isActive }: { isActive: boolean }) =>
+  `flex items-center gap-3 rounded-lg px-3 ${sub ? "ml-[1.6rem] py-1.5 text-[13px]" : "py-2 text-sm"} transition-colors ${
+    isActive ? "bg-accent font-semibold text-accent-ink" : "text-side-ink/80 hover:bg-white/10 hover:text-side-ink"
+  }`;
 
 export function Layout() {
   const { user, logout } = useAuth();
   const nav = NAV.filter((n) =>
-    n.module ? canSee(user, n.module) : n.modules ? n.modules.some((m) => canSee(user, m)) : n.ai ? user?.ai : n.admin ? user?.is_admin : true,
+    n.module ? canSee(user, n.module) : n.modules ? n.modules.some((m) => canSee(user, m)) : n.ai ? user?.ai : true,
   );
+  const visible = new Set(nav.map((n) => n.to));
+  const groups = [...new Set(nav.map((n) => n.group))].map((g) => ({ name: g, items: nav.filter((n) => n.group === g) }));
   const [theme, toggleTheme] = useTheme();
   const [open, setOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -61,22 +81,32 @@ export function Layout() {
           <div className="mt-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-side-muted">Business Intelligence</div>
           <AppVersion />
         </div>
-        <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label="Módulos">
-          {nav.map(({ to, label, Icon }) => (
-            <NavLink
-              key={to}
-              to={to}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                `flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
-                  isActive ? "bg-accent font-semibold text-accent-ink" : "text-side-ink/80 hover:bg-white/10 hover:text-side-ink"
-                }`
-              }
-            >
-              <Icon /> {label}
-            </NavLink>
+        <nav className="flex-1 overflow-y-auto px-3 py-2" aria-label="Módulos">
+          {groups.map(({ name, items }) => (
+            <div key={name} className="mb-3" role="group" aria-label={name}>
+              <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-side-muted" aria-hidden>
+                {name}
+              </div>
+              <div className="space-y-0.5">
+                {items.map(({ to, label, Icon, parent }) => {
+                  const sub = !!parent && visible.has(parent);
+                  return (
+                    <NavLink key={to} to={to} onClick={() => setOpen(false)} className={navClass(sub)}>
+                      {sub ? <span>{label.replace(" de comisiones", "")}</span> : <><Icon /> {label}</>}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            </div>
           ))}
         </nav>
+        {user?.is_admin && (
+          <div className="border-t border-side-line px-3 py-2">
+            <NavLink to={ADMIN_NAV.to} onClick={() => setOpen(false)} className={navClass(false)}>
+              <ADMIN_NAV.Icon /> {ADMIN_NAV.label}
+            </NavLink>
+          </div>
+        )}
         <div className="border-t border-side-line p-4 text-sm">
           <div className="mb-3 flex min-w-0 items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent text-xs font-bold uppercase text-accent-ink" aria-hidden>
