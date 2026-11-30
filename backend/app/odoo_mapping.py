@@ -289,6 +289,7 @@ COMMISSION_HR_JOBS = {
     "Ejecutivo de Cuenta": "ejecutivo",
     "Gerente de Sucursal": "gerente",
     "Administrador de Venta": "administrador",
+    "Ejecutivo de Cuenta de Soporte al Producto": "ejecutivo_sap",
 }
 COMMISSION_INCOME_ACCOUNTS = [
     "401-001-%",  # TODAS las rentas: plataformas, montacargas, generadores, torres de iluminación, sanitarios,

@@ -263,3 +263,19 @@ def test_metas_capture_is_limited_to_metas_and_own_branch():
     assert out.manual == {7: 30}  # el cálculo manual de Finanzas no se toca
     director = User(username="dir", role="direccion", modules=("metas",))
     assert _merge_metas(director, MONTH, nuevo).metas_vendedor == {7: 5000, 8: 9999}
+
+
+def test_amount_scale_tabulator_for_sap_refacciones():
+    """Ejecutivo de refacciones SAP: el % depende del monto cobrado (sin meta) y solo cuentan sus cuentas."""
+    p = plan()
+    p.puestos.append(Puesto(key="ejecutivo_sap", label="Ejecutivo de refacciones SAP", escala="monto",
+                            cuentas=["401-003-001"],
+                            tramos=[Tramo(desde=0, valor=0), Tramo(desde=60000, valor=0.63), Tramo(desde=250000, valor=2.5)]))
+    p.vendedores.append(Vendedor(odoo_id=20, nombre="Fer SAP", puesto="ejecutivo_sap", sucursal_id=1))
+    inv = [{"fecha_cobro": "2026-10-05", "base": 80000, "vendedor_id": 20, "vendedor": "Fer SAP", "sucursal_id": 1,
+            "sucursal": "01", "cuentas": {"401-003-001": 70000, "401-005-005": 10000}, "ingreso": {"401-003-001": 70000, "401-005-005": 10000}}]
+    fer = next(r for r in calculate(p, {MONTH: MesDatos()}, inv, lambda wh, m: None, TODAY) if r["vendedor_id"] == 20)
+    assert fer["base"] == 70000 and fer["pct_comision"] == 0.63 and fer["comision"] == pytest.approx(441)  # sin seguro, sin meta
+    inv[0]["cuentas"]["401-003-001"] = inv[0]["ingreso"]["401-003-001"] = 50000
+    fer = next(r for r in calculate(p, {MONTH: MesDatos()}, inv, lambda wh, m: None, TODAY) if r["vendedor_id"] == 20)
+    assert fer["pct_comision"] == 0 and fer["comision"] == 0  # menos de $60,000: 0 %

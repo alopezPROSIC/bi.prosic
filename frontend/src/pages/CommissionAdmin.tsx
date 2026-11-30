@@ -190,7 +190,17 @@ function PlanEditor({ initial, onSaved }: { initial: CommissionPlan; onSaved: ()
                 <option value="propia">Comisiona sobre su base propia</option>
                 <option value="sucursal">Comisiona sobre toda su sucursal</option>
               </select>
-              <TramosEditor tramos={x.tramos} onChange={(t) => setPuesto(i, { tramos: t })} desdeLabel="Desde % de meta" valorLabel="% comisión" />
+              <select className="input w-full" value={x.escala ?? "cumplimiento"} onChange={(e) => setPuesto(i, { escala: e.target.value as "cumplimiento" | "monto" })}>
+                <option value="cumplimiento">Tabulador por % de cumplimiento de meta</option>
+                <option value="monto">Tabulador por monto cobrado en el mes ($)</option>
+              </select>
+              <TramosEditor
+                tramos={x.tramos}
+                onChange={(t) => setPuesto(i, { tramos: t })}
+                desdeLabel={x.escala === "monto" ? "Desde $ cobrado" : "Desde % de meta"}
+                valorLabel="% comisión"
+              />
+              {x.cuentas?.length ? <p className="text-[11px] text-muted">Cuentas propias: {x.cuentas.join(", ")}</p> : null}
               <p className="text-[11px] text-muted">El % se captura como porcentaje: 3 = 3 % (no 0.03).</p>
               <label className="flex items-center gap-2 text-xs text-ink-2">
                 <input type="checkbox" checked={x.aplica_ocupacion ?? true} onChange={(e) => setPuesto(i, { aplica_ocupacion: e.target.checked })} />

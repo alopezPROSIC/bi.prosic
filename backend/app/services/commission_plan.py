@@ -52,7 +52,7 @@ def fix_text(v: str) -> str:
 
 # ------------------------------------------------------------------ modelos del plan (Fase 02)
 class Tramo(BaseModel):
-    desde: float = Field(ge=0, le=1000)  # % de cumplimiento de meta (o % de ocupación) a partir del cual aplica
+    desde: float = Field(ge=0, le=1_000_000_000)  # % de cumplimiento, $ cobrado (escala «monto»), % de ocupación o ratio
     valor: float = Field(ge=0, le=100)  # % de comisión (tabulador) o factor (ocupación)
 
 
@@ -72,6 +72,9 @@ class Puesto(BaseModel):
     key: str = Field(pattern=r"^[a-z0-9_]{2,32}$")
     label: str = Field(min_length=1, max_length=60)
     base: Literal["propia", "sucursal"] = "propia"
+    # Escala del tabulador: «cumplimiento» = desde % de la meta; «monto» = desde $ cobrado en el mes (sin meta),
+    # p. ej. Ejecutivo de refacciones SAP: desde $60,000 → 0.63 % … desde $250,000 → 2.5 %.
+    escala: Literal["cumplimiento", "monto"] = "cumplimiento"
     tramos: list[Tramo] = Field(default_factory=list, max_length=30)
     # Cuentas de ingreso propias del puesto (p. ej. gerentes sobre todo); None = las generales de la depuración.
     cuentas: list[str] | None = Field(default=None, max_length=50)
@@ -610,6 +613,11 @@ def calculate(plan: Plan, months: dict[str, MesDatos], invoices: list[dict[str, 
                 obs.append("Vendedor inactivo en el plan")
             elif not p or not p.tramos:
                 obs.append("Falta tabulador del puesto")
+            elif p.escala == "monto":
+                t = tramo(p.tramos, base)  # el % depende del monto cobrado en el mes, no de una meta
+                pct = t.valor if t else 0.0
+                if not t:
+                    obs.append("Monto cobrado debajo del primer tramo")
             elif not meta and len(p.tramos) == 1 and p.tramos[0].desde == 0:
                 pct = p.tramos[0].valor  # tasa fija: un solo tramo desde 0 % no depende de la meta
             elif not meta:

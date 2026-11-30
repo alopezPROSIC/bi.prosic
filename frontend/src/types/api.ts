@@ -230,6 +230,8 @@ export interface CommissionPuesto {
   key: string;
   label: string;
   base: "propia" | "sucursal";
+  /** «cumplimiento»: desde % de la meta; «monto»: desde $ cobrado en el mes (sin meta). */
+  escala?: "cumplimiento" | "monto";
   tramos: CommissionTramo[];
   /** Cuentas propias del puesto; null = las generales de la depuración. */
   cuentas?: string[] | null;
