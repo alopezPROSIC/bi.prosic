@@ -20,6 +20,7 @@ export const MODULE_TITLES: Record<ModuleName, string> = {
   comisiones: "Comisiones · base de cobranza de renta",
   rentas: "Rentas e inventario",
   historico: "Histórico de flota",
+  flota: "Balance de flota",
   mantenimiento: "Mantenimiento",
   compras: "Compras y proveedores",
 };

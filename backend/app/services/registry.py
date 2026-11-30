@@ -11,7 +11,7 @@ from ..cache import Cache, make_key
 from ..config import Settings
 from ..odoo_client import OdooClient
 from ..schemas.kpis import KpiCard, KpiFilters, ModuleKpis, ModuleName, Period
-from . import comisiones, compras, historico, mantenimiento, pronostico, rentas, ventas
+from . import comisiones, compras, flota, historico, mantenimiento, pronostico, rentas, ventas
 from .commission_plan import get_plan_store
 from .common import Ctx, ModuleUnavailable, ScopeRestricted
 from .history import get_history
@@ -23,6 +23,7 @@ BUILDERS: dict[str, Callable[[Ctx], Awaitable[tuple[list, list, list]]]] = {
     "comisiones": comisiones.build,
     "rentas": rentas.build,
     "historico": historico.build,
+    "flota": flota.build,
     "mantenimiento": mantenimiento.build,
     "compras": compras.build,
     "pronostico": pronostico.build,

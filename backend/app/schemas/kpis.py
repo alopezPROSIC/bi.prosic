@@ -9,12 +9,12 @@ from pydantic import BaseModel, Field, model_validator
 Unit = Literal["MXN", "%", "count", "days"]
 Entity = Literal["cliente", "proveedor", "vendedor"]
 CompareMode = Literal["previous", "year", "none"]
-ModuleName = Literal["ventas", "comisiones", "rentas", "historico", "mantenimiento", "compras", "pronostico"]
+ModuleName = Literal["ventas", "comisiones", "rentas", "historico", "flota", "mantenimiento", "compras", "pronostico"]
 
 
 MAX_YEARS = 3  # módulos que consultan Odoo en vivo
 MAX_YEARS_LOCAL = 15  # módulos calculados con tablas propias (histórico de flota)
-LOCAL_MODULES = {"historico"}
+LOCAL_MODULES = {"historico", "flota"}
 
 
 class KpiFilters(BaseModel):

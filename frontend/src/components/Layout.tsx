@@ -6,7 +6,7 @@ import { BrandLogo } from "./BrandLogo";
 import { FilterBar } from "./FilterBar";
 import { canSee } from "../lib/permissions";
 import type { ModuleName, Permission } from "../types/api";
-import { IconCart, IconCommission, IconTarget, IconUsers, IconDatabase, IconForecast, IconGauge, IconHistory, IconShield, IconMenu, IconMoon, IconRental, IconSales, IconSpark, IconSun, IconWrench } from "./Icons";
+import { IconBalance, IconCart, IconCommission, IconTarget, IconUsers, IconDatabase, IconForecast, IconGauge, IconHistory, IconShield, IconMenu, IconMoon, IconRental, IconSales, IconSpark, IconSun, IconWrench } from "./Icons";
 
 type NavItem = {
   to: string;
@@ -29,6 +29,7 @@ const NAV: NavItem[] = [
   { to: "/ocupacion", label: "Ocupación diaria", Icon: IconGauge, group: "Flota", modules: ["rentas", "historico"] },
   { to: "/rentas", label: "Rentas e inventario", Icon: IconRental, group: "Flota", module: "rentas" },
   { to: "/historico", label: "Histórico de flota", Icon: IconHistory, group: "Flota", module: "historico" },
+  { to: "/flota", label: "Balance de flota", Icon: IconBalance, group: "Flota", module: "flota" },
   { to: "/mantenimiento", label: "Mantenimiento", Icon: IconWrench, group: "Flota", module: "mantenimiento" },
   { to: "/compras", label: "Compras", Icon: IconCart, group: "Operación y análisis", module: "compras" },
   { to: "/pronostico", label: "Pronóstico", Icon: IconForecast, group: "Operación y análisis", module: "pronostico" },

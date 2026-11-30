@@ -1,6 +1,6 @@
 // Tipos espejo de los modelos Pydantic del backend (app/schemas).
 
-export type ModuleName = "ventas" | "comisiones" | "rentas" | "historico" | "mantenimiento" | "compras" | "pronostico";
+export type ModuleName = "ventas" | "comisiones" | "rentas" | "historico" | "flota" | "mantenimiento" | "compras" | "pronostico";
 /** Permisos de un rol: los módulos de indicadores más «datos» (extractor de Odoo). */
 export type Permission = ModuleName | "datos" | "metas";
 export type Unit = "MXN" | "%" | "count" | "days";

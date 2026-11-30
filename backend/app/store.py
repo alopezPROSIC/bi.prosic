@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-MODULES = ["ventas", "comisiones", "rentas", "historico", "mantenimiento", "compras", "pronostico", "datos", "metas"]  # «datos»: extractor de Odoo; «metas»: captura de metas de comisiones
+MODULES = ["ventas", "comisiones", "rentas", "historico", "flota", "mantenimiento", "compras", "pronostico", "datos", "metas"]  # «datos»: extractor de Odoo; «metas»: captura de metas de comisiones
 STATUSES = ["activo", "pendiente", "bloqueado"]
 
 # Roles iniciales (se pueden editar en el panel; «admin» siempre conserva todos los permisos).
@@ -21,7 +21,7 @@ DEFAULT_ROLES = [
     {"name": "admin", "label": "Administrador", "modules": MODULES, "ai": True, "admin": True},
     {"name": "direccion", "label": "Dirección", "modules": [m for m in MODULES if m != "metas"], "ai": True, "admin": False},
     # «direccion» recibe todo, incluido el extractor de datos de Odoo
-    {"name": "gerente", "label": "Gerente de sucursal", "modules": ["ventas", "rentas", "historico", "mantenimiento", "pronostico"],
+    {"name": "gerente", "label": "Gerente de sucursal", "modules": ["ventas", "rentas", "historico", "flota", "mantenimiento", "pronostico"],
      "ai": True, "admin": False},
     {"name": "consulta", "label": "Solo consulta", "modules": ["ventas", "rentas", "historico"], "ai": False, "admin": False},
 ]
@@ -123,6 +123,14 @@ class Store:
                     self._conn.execute("UPDATE roles SET modules = ? WHERE name = 'direccion'",
                                        (json.dumps(json.loads(row["modules"]) + ["datos"]),))
                 self._conn.execute("INSERT INTO settings VALUES ('_mig_datos', 'true')")
+            # Migración: «flota» (Balance de flota) es nuevo; lo reciben los roles que ya veían el Histórico de flota.
+            if not self._conn.execute("SELECT 1 FROM settings WHERE k = '_mig_flota'").fetchone():
+                for row in self._conn.execute("SELECT name, modules FROM roles").fetchall():
+                    mods = json.loads(row["modules"])
+                    if "historico" in mods and "flota" not in mods:
+                        mods.insert(mods.index("historico") + 1, "flota")
+                        self._conn.execute("UPDATE roles SET modules = ? WHERE name = ?", (json.dumps(mods), row["name"]))
+                self._conn.execute("INSERT INTO settings VALUES ('_mig_flota', 'true')")
 
     def _q(self, sql: str, args: tuple = ()) -> list[sqlite3.Row]:
         with self._lock:

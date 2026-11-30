@@ -1,6 +1,6 @@
 import type { ModuleName, Permission, User } from "../types/api";
 
-export const MODULE_ORDER: ModuleName[] = ["ventas", "comisiones", "rentas", "historico", "mantenimiento", "compras", "pronostico"];
+export const MODULE_ORDER: ModuleName[] = ["ventas", "comisiones", "rentas", "historico", "flota", "mantenimiento", "compras", "pronostico"];
 
 export function canSee(user: User | null, module: Permission): boolean {
   return Boolean(user && (user.is_admin || user.modules.includes(module)));
@@ -22,6 +22,7 @@ export const PERMISSION_TITLES: Record<Permission, string> = {
   comisiones: "Comisiones",
   rentas: "Rentas e inventario",
   historico: "Histórico de flota",
+  flota: "Balance de flota",
   mantenimiento: "Mantenimiento",
   compras: "Compras y proveedores",
   pronostico: "Pronóstico",

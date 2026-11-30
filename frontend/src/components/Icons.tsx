@@ -20,6 +20,13 @@ export const IconSales = (p: P) => (
     <path d="M6 17v-5M11 17V7M16 17v-8M21 17V4" />
   </svg>
 );
+export const IconBalance = (p: P) => (
+  <svg {...base(p)}>
+    <path d="M12 4v16M8 20h8" />
+    <path d="M5 8h14" />
+    <path d="M5 8l-3 6a3 3 0 0 0 6 0zM19 8l-3 6a3 3 0 0 0 6 0z" />
+  </svg>
+);
 export const IconTarget = (p: P) => (
   <svg {...base(p)}>
     <circle cx="12" cy="12" r="9" />

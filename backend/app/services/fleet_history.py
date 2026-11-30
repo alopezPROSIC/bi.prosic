@@ -198,8 +198,10 @@ class FleetStore:
             return row[0] if row else None
 
     @staticmethod
-    def _where(d_from: date, d_to: date, wh_ids: list[int] | None) -> tuple[str, list[Any]]:
-        sql = " FROM fh_daily d JOIN fh_vehicle v ON v.id = d.vehicle_id WHERE v.rental = 1 AND d.day BETWEEN ? AND ?"
+    def _where(d_from: date, d_to: date, wh_ids: list[int] | None, rental: bool | None = True) -> tuple[str, list[Any]]:
+        """``rental``: True = solo equipos de renta (lo normal), False = solo los que no son de renta, None = todos."""
+        sql = (" FROM fh_daily d JOIN fh_vehicle v ON v.id = d.vehicle_id WHERE "
+               + ("" if rental is None else f"v.rental = {int(rental)} AND ") + "d.day BETWEEN ? AND ?")
         args: list[Any] = [d_from.isoformat(), d_to.isoformat()]
         if wh_ids:
             sql += f" AND d.warehouse_id IN ({','.join('?' * len(wh_ids))})"
@@ -213,9 +215,9 @@ class FleetStore:
             return c.execute("SELECT d.day, d.warehouse_id, d.state_id, COUNT(*)" + sql +
                              " GROUP BY d.day, d.warehouse_id, d.state_id", args).fetchall()
 
-    def units_on(self, day: date, wh_ids: list[int] | None) -> list[dict[str, Any]]:
-        """Equipos de la flota de renta y su estado al cierre de ``day`` (hoy: última sincronización)."""
-        sql, args = self._where(day, day, wh_ids)
+    def units_on(self, day: date, wh_ids: list[int] | None, rental: bool | None = True) -> list[dict[str, Any]]:
+        """Equipos de Flota y su estado al cierre de ``day`` (hoy: última sincronización). Por omisión, solo renta."""
+        sql, args = self._where(day, day, wh_ids, rental)
         keys = ("id", "lot_id", "name", "plate", "serie", "product_id", "product", "familia", "warehouse_id",
                 "warehouse", "state_id", "since")
         with self._conn() as c:
@@ -231,6 +233,36 @@ class FleetStore:
         sql, args = self._where(d_from, d_to, wh_ids)
         with self._conn() as c:
             return c.execute(f"SELECT {col}, d.state_id, COUNT(*)" + sql + " GROUP BY 1, 2", args).fetchall()
+
+    def family_warehouse_days(self, d_from: date, d_to: date, wh_ids: list[int] | None) -> list[tuple[int, str, int, int]]:
+        """(almacén, familia, estado, unidades-día) de la flota de renta en el periodo."""
+        sql, args = self._where(d_from, d_to, wh_ids)
+        with self._conn() as c:
+            return c.execute("SELECT d.warehouse_id, v.familia, d.state_id, COUNT(*)" + sql + " GROUP BY 1, 2, 3",
+                             args).fetchall()
+
+    def archived_counts(self) -> dict[bool, int]:
+        """Unidades archivadas en Flota (vendidas o dadas de baja): {de renta: n}."""
+        with self._conn() as c:
+            return {bool(r): n for r, n in c.execute("SELECT rental, COUNT(*) FROM fh_vehicle WHERE active = 0 GROUP BY 1")}
+
+    def all_units(self, wh_ids: list[int] | None = None) -> list[dict[str, Any]]:
+        """Todas las unidades registradas en Flota (activas y archivadas, de renta o no) con su especificación y su
+        disposición: estado y almacén actuales (o los últimos, si está archivada) y fecha de baja."""
+        keys = ("id", "name", "plate", "serie", "serial_no", "product", "model", "familia", "subfamilia",
+                "cost_center", "owner", "rental", "active", "created", "state_date", "warehouse", "state", "baja")
+        sql = ("SELECT v.id, v.name, v.plate, v.serie, v.serial_no, v.product, v.model, v.familia, v.subfamilia, "
+               "v.cost_center, v.owner, v.rental, v.active, v.created, v.state_date, COALESCE(w.name, 'Sin almacén'), "
+               "COALESCE(s.name, ''), (SELECT MAX(e.ts) FROM fh_event e WHERE e.vehicle_id = v.id AND e.kind = 'active' "
+               "AND e.new = 0) FROM fh_vehicle v LEFT JOIN fh_warehouse w ON w.id = v.warehouse_id "
+               "LEFT JOIN fh_state s ON s.id = v.state_id")
+        args: list[Any] = []
+        if wh_ids:
+            sql += f" WHERE v.warehouse_id IN ({','.join('?' * len(wh_ids))})"
+            args = list(wh_ids)
+        with self._conn() as c:
+            rows = c.execute(sql, args).fetchall()
+        return [dict(zip(keys, r)) for r in rows]
 
     def fleet_vehicles(self) -> list[dict[str, Any]]:
         """Todos los equipos de Flota (activos y archivados) para conciliar contra inventario."""
