@@ -50,6 +50,7 @@ if [ "$PULL" -eq 1 ]; then
   fi
 fi
 git log -1 --format='Versión: %h %s'
+export GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || true)
 
 # --- 2. Liberar montajes que cPanel filtra a /home/virtfs -------------------
 # Sin esto, 'podman rm' falla con "device or resource busy".

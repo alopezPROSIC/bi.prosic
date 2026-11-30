@@ -28,7 +28,10 @@ services:
       retries: 3
 
   frontend:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        GIT_SHA: ${GIT_SHA:-}
     restart: unless-stopped
     depends_on:
       - backend

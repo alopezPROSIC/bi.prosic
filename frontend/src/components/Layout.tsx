@@ -59,6 +59,7 @@ export function Layout() {
         <div className="px-5 pb-4 pt-6">
           <BrandLogo className="h-8 w-auto text-side-ink" isoColor="rgb(var(--accent))" />
           <div className="mt-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-side-muted">Business Intelligence</div>
+          <AppVersion />
         </div>
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label="Módulos">
           {nav.map(({ to, label, Icon }) => (
@@ -130,6 +131,21 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
+    </div>
+  );
+}
+
+const BUILD_DATE = new Date(__BUILD_DATE__);
+const COMMIT = import.meta.env.VITE_APP_COMMIT as string | undefined;
+
+/** Versión de la app (package.json) + fecha de compilación; el commit va en el tooltip. */
+function AppVersion() {
+  const fecha = BUILD_DATE.toLocaleDateString("es-MX", { day: "numeric", month: "short", year: "numeric" });
+  const title = `Versión ${__APP_VERSION__} · compilada el ${BUILD_DATE.toLocaleString("es-MX")}${COMMIT ? ` · commit ${COMMIT}` : ""}`;
+  return (
+    <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-side-muted" title={title}>
+      <span className="rounded bg-white/10 px-1.5 py-px font-mono font-semibold text-side-ink">v{__APP_VERSION__}</span>
+      <span>{fecha}</span>
     </div>
   );
 }
