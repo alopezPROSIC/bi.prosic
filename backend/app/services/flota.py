@@ -39,6 +39,8 @@ MARGIN = 0.15          # holgura sobre la demanda esperada
 HIGH_USE = 85.0        # % de uso de lo disponible a partir del cual una sucursal está presionada
 SEASON_CLIP = (0.7, 1.3)
 RESERVE = 1            # disponibles que se dejan en la sucursal de origen
+TREND_WEEKS = 26       # línea base: una lectura por semana, medio año hacia atrás
+COMPARE_WEEKS = 4      # las tarjetas se comparan contra hace 4 semanas
 
 # Revisiones de calidad de datos: estado (nombre en Odoo) → (días a partir de los cuales se revisa, qué confirmar).
 # Son puntos de partida; se ajustan con Operaciones.
@@ -102,6 +104,29 @@ def balance(cells: dict[tuple[int, str], Cell], season: dict[str, float]) -> lis
     return out
 
 
+def baseline(rows: list[tuple[str, int, int, int, int]], names: dict[int, str], occ: set[int], avail: set[int],
+             excl: set[int]) -> dict[str, dict[str, Any]]:
+    """Por día: flota, unidades con dato por revisar (total y por almacén), ocupadas y disponibles.
+    ``rows`` = (día, almacén, estado, días en el estado, unidades)."""
+    out: dict[str, dict[str, Any]] = defaultdict(lambda: {"flota": 0, "revisar": 0, "ocupadas": 0, "disponibles": 0,
+                                                          "wh_flota": Counter(), "wh_revisar": Counter()})
+    for day, wh, st, age, n in rows:
+        if st in excl:
+            continue
+        d = out[day]
+        d["flota"] += n
+        d["wh_flota"][wh] += n
+        rule = QUALITY_RULES.get(names.get(st or 0, ""))
+        if rule and age > rule[0]:
+            d["revisar"] += n
+            d["wh_revisar"][wh] += n
+        if st in occ:
+            d["ocupadas"] += n
+        elif st in avail:
+            d["disponibles"] += n
+    return dict(out)
+
+
 def transfers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Empareja, por familia, los déficit más grandes con los excedentes más grandes (no considera distancias)."""
     by_fam: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
@@ -147,13 +172,18 @@ async def build(ctx: Ctx) -> Result:
     today = date.fromisoformat(meta["built_until"])
     w0 = today - timedelta(days=WINDOW - 1)
     ly = today - timedelta(days=364)  # mismo día de la semana, un año antes
-    window_rows, ly_now_rows, ly_next_rows, units, other, archived = await asyncio.gather(
+    trend_days = [today - timedelta(weeks=k) for k in range(TREND_WEEKS - 1, -1, -1)]
+    prev_end = w0 - timedelta(days=1)
+    (window_rows, ly_now_rows, ly_next_rows, units, other, archived, trend_rows,
+     prev_rows) = await asyncio.gather(
         asyncio.to_thread(store.family_warehouse_days, w0, today, wh_ids),
         asyncio.to_thread(store.group_days, ly - timedelta(days=WINDOW - 1), ly, wh_ids, "familia"),
         asyncio.to_thread(store.group_days, ly + timedelta(days=1), ly + timedelta(days=HORIZON), wh_ids, "familia"),
         asyncio.to_thread(store.units_on, today, wh_ids),
         asyncio.to_thread(store.units_on, today, wh_ids, False),
-        asyncio.to_thread(store.archived_counts))
+        asyncio.to_thread(store.archived_counts),
+        asyncio.to_thread(store.state_age_counts, trend_days, wh_ids),
+        asyncio.to_thread(store.family_warehouse_days, prev_end - timedelta(days=WINDOW - 1), prev_end, wh_ids))
     ctx.note(f"Balance al cierre del {today:%d/%m/%Y} con la demanda de los últimos {WINDOW} días; no usa el periodo "
              "de los filtros (sí el almacén y la compañía). Los traslados son sugerencias: no consideran distancias "
              "ni costos y no se capturan en Odoo.")
@@ -207,6 +237,10 @@ async def build(ctx: Ctx) -> Result:
     for u, _ in flagged:
         flag_by_wh[u["warehouse_id"]][u["estado"]] += 1
     rule_states = [state_label(states[sid]) for sid in states if names[sid] in QUALITY_RULES]
+    base = baseline(trend_rows, names, occ, avail, excl)
+    ago = base.get((today - timedelta(weeks=COMPARE_WEEKS)).isoformat())
+    prev_occ = sum(n for _, _, st, n in prev_rows if st in occ)
+    prev_av = sum(n for _, _, st, n in prev_rows if st in avail)
 
     # ---------------- tarjetas
     tot_occ = sum(c.occ_days for c in cells.values())
@@ -222,9 +256,11 @@ async def build(ctx: Ctx) -> Result:
         card("flota_hoy", "Unidades de renta", len(fleet), unit="count",
              hint="Las que entran al balance y a la ocupación (sin estados excluidos)"),
         card("uso_disponible", "Uso de lo disponible (30 días)",
-             round(tot_occ / (tot_occ + tot_av) * 100, 1) if tot_occ + tot_av else None, unit="%",
-             hint="Ocupadas ÷ (ocupadas + disponibles). No cuenta taller ni subasta"),
-        card("datos_revisar", "Unidades con dato por revisar", len(flagged), unit="count", higher_is_better=False,
+             round(tot_occ / (tot_occ + tot_av) * 100, 1) if tot_occ + tot_av else None,
+             round(prev_occ / (prev_occ + prev_av) * 100, 1) if prev_occ + prev_av else None, unit="%",
+             hint="Ocupadas ÷ (ocupadas + disponibles). No cuenta taller ni subasta. Contra los 30 días anteriores"),
+        card("datos_revisar", "Unidades con dato por revisar", len(flagged), ago["revisar"] if ago else None,
+             unit="count", higher_is_better=False,
              hint=f"{round(len(flagged) / len(fleet) * 100) if fleet else 0} % de la flota: llevan más días de lo normal en su estado"),
         card("deficit", "Unidades que faltan", falta, unit="count", higher_is_better=False,
              hint=f"En {len(def_rows)} combinaciones de familia y almacén, para las próximas 4 semanas"),
@@ -252,6 +288,17 @@ async def build(ctx: Ctx) -> Result:
               data=[{"label": whn(wh), "_id": wh, "valor": round(sum(flag_by_wh[wh].values()) / n * 100, 1)}
                     for wh, n in total_by_wh.items() if n]),
     ]
+    if len(base) > 1:
+        charts.insert(0, Chart(
+            key="linea_base", title=f"Línea base semanal: % de la flota con dato por revisar y uso de lo disponible "
+                                    f"({TREND_WEEKS} semanas)", type="line", unit="%", ordered=True,
+            series=[ChartSeries(key="revisar", label="% con dato por revisar"),
+                    ChartSeries(key="uso", label="Uso de lo disponible (ese día)")],
+            data=[{"label": f"{d[8:10]}/{d[5:7]}", "dia": d,
+                   "revisar": round(v["revisar"] / v["flota"] * 100, 1) if v["flota"] else 0,
+                   "uso": round(v["ocupadas"] / (v["ocupadas"] + v["disponibles"]) * 100, 1)
+                   if v["ocupadas"] + v["disponibles"] else 0}
+                  for d, v in sorted(base.items())]))
 
     # ---------------- tablas
     pct = lambda v: None if v is None else round(v, 1)  # noqa: E731
@@ -296,9 +343,12 @@ async def build(ctx: Ctx) -> Result:
               columns=[Column(key="almacen", label="Almacén"), Column(key="unidades", label="Unidades", type="number"),
                        Column(key="revisar", label="Por revisar", type="number"),
                        Column(key="pct", label="% por revisar", type="percent"),
+                       Column(key="pct_antes", label=f"% hace {COMPARE_WEEKS} semanas", type="percent"),
                        *[Column(key=f"e{i}", label=s, type="number") for i, s in enumerate(rule_states)]],
               rows=[{"almacen": whn(wh), "unidades": n, "revisar": sum(flag_by_wh[wh].values()),
                      "pct": round(sum(flag_by_wh[wh].values()) / n * 100, 1),
+                     "pct_antes": round(ago["wh_revisar"][wh] / ago["wh_flota"][wh] * 100, 1)
+                     if ago and ago["wh_flota"][wh] else None,
                      **{f"e{i}": flag_by_wh[wh].get(s, 0) for i, s in enumerate(rule_states)}}
                     for wh, n in sorted(total_by_wh.items(), key=lambda kv: -sum(flag_by_wh[kv[0]].values()))]),
         Table(key="calidad_detalle", title="Unidades con dato por revisar (más días primero)", ai_include=False,

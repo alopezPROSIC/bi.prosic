@@ -241,6 +241,21 @@ class FleetStore:
             return c.execute("SELECT d.warehouse_id, v.familia, d.state_id, COUNT(*)" + sql + " GROUP BY 1, 2, 3",
                              args).fetchall()
 
+    def state_age_counts(self, days: list[date], wh_ids: list[int] | None) -> list[tuple[str, int, int, int, int]]:
+        """(día, almacén, estado, días en el estado, unidades) de la flota de renta en los días pedidos."""
+        if not days:
+            return []
+        sql = (" FROM fh_daily d JOIN fh_vehicle v ON v.id = d.vehicle_id WHERE v.rental = 1 AND d.day IN ("
+               + ",".join("?" * len(days)) + ")")
+        args: list[Any] = [d.isoformat() for d in days]
+        if wh_ids:
+            sql += f" AND d.warehouse_id IN ({','.join('?' * len(wh_ids))})"
+            args += list(wh_ids)
+        with self._conn() as c:
+            return c.execute("SELECT d.day, d.warehouse_id, d.state_id, "
+                             "CAST(julianday(d.day) - julianday(COALESCE(d.since, d.day)) AS INTEGER), COUNT(*)"
+                             + sql + " GROUP BY 1, 2, 3, 4", args).fetchall()
+
     def archived_counts(self) -> dict[bool, int]:
         """Unidades archivadas en Flota (vendidas o dadas de baja): {de renta: n}."""
         with self._conn() as c:

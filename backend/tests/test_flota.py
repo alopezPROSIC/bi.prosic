@@ -44,3 +44,16 @@ def test_transfers_never_exceed_excess():
     rows = balance({(1, "TIJ 19"): cell(20, 0.5, 20, 0), (2, "TIJ 19"): cell(2, 4, 2, 4)}, {})
     moves = transfers(rows)
     assert sum(m["unidades"] for m in moves) == rows[1]["excedente"] == 2
+
+
+def test_baseline_counts_overdue_states_per_day_and_warehouse():
+    from app.services.flota import baseline
+    names = {1: "rented", 3: "available", 7: "service - garage", 9: "subasta"}
+    rows = [("2026-11-30", 10, 7, 120, 3),   # taller más de 90 días → por revisar
+            ("2026-11-30", 10, 7, 20, 2),    # taller reciente → bien
+            ("2026-11-30", 11, 1, 10, 5),    # rentadas
+            ("2026-11-30", 11, 3, 95, 1),    # disponible más de 90 días → por revisar
+            ("2026-11-30", 11, 9, 400, 4)]   # subasta excluida de la flota
+    b = baseline(rows, names, occ={1}, avail={3}, excl={9})["2026-11-30"]
+    assert (b["flota"], b["revisar"], b["ocupadas"], b["disponibles"]) == (11, 4, 5, 1)
+    assert b["wh_revisar"][10] == 3 and b["wh_flota"][11] == 6
