@@ -92,6 +92,12 @@ class Settings(BaseSettings):
     # nombre de Odoo, nombre en español o id). Se pueden cambiar en el panel de administración.
     FLEET_OCCUPIED_STATES: str = "Rented,Rented - Service,To deliver"
     FLEET_EXCLUDED_STATES: str = ""
+    # Balance de flota: almacenes que no entran al balance ni a los traslados (nombre o id, separados por coma;
+    # p. ej. Corporativo si no es flota rentable). Siguen en la calidad de datos y en el listado de unidades.
+    FLEET_BALANCE_EXCLUDED_WAREHOUSES: str = ""
+    # Reporte semanal de Balance de flota por correo (vacío = apagado); se envía ese día a SUMMARY_HOUR.
+    FLEET_REPORT_RECIPIENTS: str = ""
+    FLEET_REPORT_WEEKDAY: int = 0  # 0 = lunes
     # Tacómetro de ocupación diaria: meta (verde desde aquí; rojo debajo de ALERT_UTILIZATION_MIN_PCT), hora del corte
     # de la mañana (HH:MM, hora de México; vacío = sin corte) y minutos que se reutiliza la lectura «ahora» de Odoo.
     OCCUPANCY_GOAL_PCT: float = 50

@@ -394,6 +394,20 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
     ],
   },
   {
+    title: "Balance de flota",
+    fields: [
+      {
+        key: "FLEET_BALANCE_EXCLUDED_WAREHOUSES", label: "Almacenes fuera del balance", type: "text",
+        hint: "Nombre o id, separados por coma (p. ej. Corporativo). No entran al balance ni a los traslados; siguen en la calidad de datos.",
+      },
+      {
+        key: "FLEET_REPORT_RECIPIENTS", label: "Reporte semanal: destinatarios (separados por coma)", type: "text",
+        hint: "Vacío = no se envía. Va a la hora del resumen semanal. Requiere SMTP.",
+      },
+      { key: "FLEET_REPORT_WEEKDAY", label: "Reporte semanal: día de envío", type: "weekday" },
+    ],
+  },
+  {
     title: "Histórico de flota (ocupación)",
     fields: [
       {
@@ -527,6 +541,9 @@ function ConfigTab() {
         <a className="btn-ghost border border-line" href="/api/admin/summary/preview" onClick={(e) => { e.preventDefault(); openPreview(); }}>
           Vista previa del resumen
         </a>
+        <a className="btn-ghost border border-line" href="/api/admin/fleet-report/preview" onClick={(e) => { e.preventDefault(); openPreview("/api/admin/fleet-report/preview"); }}>
+          Vista previa del reporte de flota
+        </a>
         <button className="btn-ghost border border-line" disabled={sync.isPending} onClick={() => sync.mutate()}
           title="Trae de Odoo los cambios de estado de la flota ahora (se hace solo cada hora)">
           {sync.isPending ? "Sincronizando…" : "Sincronizar histórico de flota"}
@@ -548,11 +565,11 @@ function ConfigTab() {
 }
 
 /** La vista previa requiere el token: se descarga con fetch y se abre como documento local. */
-async function openPreview() {
+async function openPreview(url = "/api/admin/summary/preview") {
   const w = window.open("", "_blank");
   try {
     const { apiFetch } = await import("../api/client");
-    const html = await (await apiFetch("/api/admin/summary/preview")).text();
+    const html = await (await apiFetch(url)).text();
     if (w) {
       w.document.open();
       w.document.write(html);

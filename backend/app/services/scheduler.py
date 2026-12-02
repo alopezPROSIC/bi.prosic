@@ -26,6 +26,7 @@ from . import fleet_history
 from .history import get_history
 from .registry import get_module_kpis, next_sync, seconds_until_sync
 from .commission_report import maybe_send_monthly
+from . import fleet_report
 from .data_explorer import nightly_modules, timed
 from .occupancy import take_morning_reading
 from .summary import email_enabled, send_summary
@@ -143,6 +144,7 @@ async def run(odoo: OdooClient, cache: Cache, settings: Settings) -> None:
                 nxt = next_sync(s)
             await maybe_send_summary(odoo, cache, s)
             await maybe_send_monthly(odoo, cache, s)
+            await fleet_report.maybe_send(odoo, cache, s)
             await maybe_morning_reading(odoo, cache, s)
         except asyncio.CancelledError:
             raise

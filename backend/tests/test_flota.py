@@ -57,3 +57,26 @@ def test_baseline_counts_overdue_states_per_day_and_warehouse():
     b = baseline(rows, names, occ={1}, avail={3}, excl={9})["2026-11-30"]
     assert (b["flota"], b["revisar"], b["ocupadas"], b["disponibles"]) == (11, 4, 5, 1)
     assert b["wh_revisar"][10] == 3 and b["wh_flota"][11] == 6
+
+
+def test_excluded_warehouses_by_name_or_id():
+    from app.services.flota import excluded_warehouses
+    names = {1: "Corporativo", 2: "Toluca", 3: "Puebla"}
+    assert excluded_warehouses(names, {"corporativo", "3"}) == {1, 3}
+    assert excluded_warehouses(names, set()) == set()
+
+
+def test_fleet_report_renders_cards_and_transfers():
+    from datetime import date, datetime
+    from app.schemas.kpis import Column, KpiCard, KpiFilters, ModuleKpis, Period, Table
+    from app.services.fleet_report import render
+    f = KpiFilters(date_from=date(2026, 12, 1), date_to=date(2026, 12, 2))
+    k = ModuleKpis(module="flota", filters=f, period=Period(date_from=f.date_from, date_to=f.date_to),
+                   generated_at=datetime(2026, 12, 2), notes=["Balance al cierre del 02/12/2026"],
+                   cards=[KpiCard(key="deficit", label="Unidades que faltan", value=79, unit="count")],
+                   tables=[Table(key="traslados", title="T", columns=[Column(key="familia", label="Familia"),
+                                                                      Column(key="unidades", label="U", type="number")],
+                                 rows=[{"familia": "TORR. <ILUM>", "unidades": 7}])])
+    subject, body = render(k, "https://bi.example/flota")
+    assert subject == "Balance de flota · faltan 79 unidades"
+    assert "TORR. &lt;ILUM&gt;" in body and "https://bi.example/flota" in body

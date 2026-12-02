@@ -90,6 +90,11 @@ def _season(ly_now: dict[str, float], ly_next: dict[str, float], fam: str) -> fl
     return min(max(nxt / now, SEASON_CLIP[0]), SEASON_CLIP[1])
 
 
+def excluded_warehouses(names: dict[int, str], wanted: set[str]) -> set[int]:
+    """Ids de almacén a dejar fuera del balance: por id o por nombre (sin distinguir mayúsculas)."""
+    return {wid for wid, name in names.items() if str(wid) in wanted or (name or "").strip().lower() in wanted}
+
+
 def balance(cells: dict[tuple[int, str], Cell], season: dict[str, float]) -> list[dict[str, Any]]:
     """Necesidad, déficit y excedente por (almacén, familia)."""
     out = []
@@ -199,8 +204,16 @@ async def build(ctx: Ctx) -> Result:
     ly_now = {k: v / WINDOW for k, v in ly_now.items()}
     ly_next = {k: v / HORIZON for k, v in ly_next.items()}
 
+    wanted = {x.strip().lower() for x in settings.FLEET_BALANCE_EXCLUDED_WAREHOUSES.split(",") if x.strip()}
+    skip = excluded_warehouses(wh_names, wanted)
+    if skip:
+        ctx.note("Fuera del balance y de los traslados (ajuste del panel): "
+                 + ", ".join(sorted(wh_names.get(w, str(w)) for w in skip))
+                 + ". Sí aparecen en la calidad de datos y en el listado de unidades.")
     cells: dict[tuple[int, str], Cell] = defaultdict(Cell)
     for wh, fam, st, n in window_rows:
+        if wh in skip:
+            continue
         if st in occ:
             cells[(wh, fam)].occ_days += n
         elif st in avail:
@@ -210,6 +223,8 @@ async def build(ctx: Ctx) -> Result:
         name = names.get(u["state_id"] or 0, "")
         u["dias"] = (today - date.fromisoformat(u["since"])).days if u.get("since") else None
         u["estado"] = state_label(states.get(u["state_id"] or 0, ""))
+        if u["warehouse_id"] in skip:
+            continue
         c = cells[(u["warehouse_id"], u["familia"])]
         if u["state_id"] in occ:
             c.ocupadas += 1
@@ -239,8 +254,8 @@ async def build(ctx: Ctx) -> Result:
     rule_states = [state_label(states[sid]) for sid in states if names[sid] in QUALITY_RULES]
     base = baseline(trend_rows, names, occ, avail, excl)
     ago = base.get((today - timedelta(weeks=COMPARE_WEEKS)).isoformat())
-    prev_occ = sum(n for _, _, st, n in prev_rows if st in occ)
-    prev_av = sum(n for _, _, st, n in prev_rows if st in avail)
+    prev_occ = sum(n for wh, _, st, n in prev_rows if st in occ and wh not in skip)
+    prev_av = sum(n for wh, _, st, n in prev_rows if st in avail and wh not in skip)
 
     # ---------------- tarjetas
     tot_occ = sum(c.occ_days for c in cells.values())

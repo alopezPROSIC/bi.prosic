@@ -13,6 +13,7 @@ from ..cache import Cache
 from ..config import Settings, get_settings, runtime_settings
 from ..deps import get_cache, get_odoo
 from ..odoo_client import OdooClient, OdooError
+from ..services import fleet_report
 from ..services.summary import build_summary, email_enabled, recipients, send_summary
 from ..store import EDITABLE_SETTINGS, MODULES, STATUSES, Role, UserRec, get_store, role_dict
 
@@ -172,6 +173,30 @@ async def summary_preview(ai: bool = False, _: User = Depends(require_admin), od
     except OdooError as exc:
         raise HTTPException(502, f"No fue posible consultar Odoo: {exc}") from exc
     return HTMLResponse(f"<title>{subject}</title>{body}")
+
+
+# ------------------------------------------------------------------ reporte semanal de flota
+@router.get("/fleet-report/preview", response_class=HTMLResponse)
+async def fleet_report_preview(_: User = Depends(require_admin), odoo: OdooClient = Depends(get_odoo),
+                               cache: Cache = Depends(get_cache), settings: Settings = Depends(runtime_settings)) -> HTMLResponse:
+    """Vista previa del reporte semanal de Balance de flota (no envía nada)."""
+    try:
+        subject, body = await fleet_report.build(odoo, cache, settings)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return HTMLResponse(f"<title>{subject}</title>{body}")
+
+
+@router.post("/fleet-report/send")
+async def fleet_report_send(_: User = Depends(require_admin), odoo: OdooClient = Depends(get_odoo),
+                            cache: Cache = Depends(get_cache), settings: Settings = Depends(runtime_settings)) -> dict[str, Any]:
+    """Envía el reporte de flota ahora a FLEET_REPORT_RECIPIENTS (prueba)."""
+    try:
+        return await fleet_report.send(odoo, cache, settings)
+    except RuntimeError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(502, f"No se pudo enviar el correo: {exc}") from exc
 
 
 @router.post("/summary/send")
