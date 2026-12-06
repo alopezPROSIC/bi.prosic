@@ -447,8 +447,8 @@ export function OccupancyBoard({ warehouseId, scopeLabel, onRefresh }: { warehou
             </ul>
             <p className="mt-3 text-xs text-muted">
               Ocupación = ({data.estados_ocupados.join(" + ")}) ÷ flota de renta
-              {data.estados_excluidos.length ? `, sin ${data.estados_excluidos.join(", ")}` : ""}. Es el mismo cálculo de Rentas e inventario y del
-              Histórico de flota. La lectura «ahora» se toma de Odoo › Flota y se reutiliza {data.minutos_vivo} min para no saturarlo; el cierre es el estado de
+              {data.estados_excluidos.length ? `, sin ${data.estados_excluidos.join(", ")}` : ""}. Los estados que se quitan aquí se ajustan en el panel y no cambian Rentas e inventario,
+              el Histórico de flota ni las comisiones. La lectura «ahora» se toma de Odoo › Flota y se reutiliza {data.minutos_vivo} min para no saturarlo; el cierre es el estado de
               cada equipo a las {data.hora_cierre}.
             </p>
           </section>

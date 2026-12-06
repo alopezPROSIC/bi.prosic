@@ -88,6 +88,15 @@ def test_goal_and_excluded_states_follow_settings(synced):  # noqa: F811
     assert out["meta"] == 70 and out["ahora"]["flota"] == 1 and out["ahora"]["pct"] == 100
 
 
+def test_gauge_excludes_auction_without_touching_fleet_definition(synced):  # noqa: F811
+    settings, odoo, _ = synced
+    odoo.data["fleet.vehicle"][0]["state_id"] = [3, "Available"]
+    # «Disponible» como si fuera subasta: sale del tacómetro (flota 1) aunque FLEET_EXCLUDED_STATES esté vacío
+    out = build(settings.model_copy(update={"OCCUPANCY_EXCLUDED_STATES": "Available", "FLEET_EXCLUDED_STATES": ""}), odoo)
+    assert out["ahora"]["flota"] == 1 and "Disponible" in out["estados_excluidos"]
+    assert build(settings.model_copy(update={"OCCUPANCY_EXCLUDED_STATES": ""}), odoo)["ahora"]["flota"] == 2
+
+
 def test_api_permissions_and_scope(synced):  # noqa: F811
     settings, odoo, _ = synced
     app.dependency_overrides[get_odoo] = lambda: odoo

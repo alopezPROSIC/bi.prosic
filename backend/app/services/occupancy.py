@@ -196,6 +196,10 @@ async def build(odoo: OdooClient, cache: Cache, settings: Settings, wh: list[int
         raise RuntimeError("El histórico de flota aún no se genera: se crea con la primera sincronización con Odoo.")
     states = dict(await asyncio.to_thread(store.states))
     occ, excl = resolve_states(list(states.items()), settings)
+    # el tacómetro además deja fuera OCCUPANCY_EXCLUDED_STATES (p. ej. Subasta), sin tocar la definición general
+    _, gauge_excl = resolve_states(list(states.items()),
+                                   settings.model_copy(update={"FLEET_EXCLUDED_STATES": settings.OCCUPANCY_EXCLUDED_STATES}))
+    excl = excl | gauge_excl
     wh_names = await asyncio.to_thread(store.warehouses)
     wh_set = set(wh) if wh else None
     args = (occ, excl, wh_set, states, wh_names)

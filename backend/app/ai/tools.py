@@ -51,6 +51,13 @@ TOOLS: list[dict[str, Any]] = [
         "y comparativos entre periodos o almacenes.",
         {"fecha_desde": _DATE, "fecha_hasta": _DATE,
          "almacen": {**_NULLABLE_STR, "description": "Almacén; null = todos"}, **_COMMON}),
+    _fn("get_balance_flota",
+        "Balance de flota al cierre de hoy: por familia de equipo y almacén, demanda de los últimos 30 días ajustada "
+        "por temporada contra lo disponible; unidades que faltan o sobran para las próximas 4 semanas, traslados "
+        "sugeridos entre almacenes (misma familia), déficit que se cubriría reparando lo que está en taller, calidad "
+        "de datos por almacén (unidades con más días de lo normal en su estado) y línea base semanal. Úsala para "
+        "decidir dónde faltan o sobran equipos, qué mover entre sucursales, qué reparar primero o qué datos corregir.",
+        {"almacen": {**_NULLABLE_STR, "description": "Almacén; null = todos"}, **_COMMON}),
     _fn("get_mantenimiento", "Peticiones de mantenimiento por etapa, preventivo vs correctivo, tiempo de resolución, costo de reparación y equipos con más fallas.",
         {"fecha_desde": _DATE, "fecha_hasta": _DATE,
          "sucursal": {**_NULLABLE_STR, "description": "Sucursal; null = todas"}, **_COMMON}),
@@ -110,7 +117,7 @@ _SECTION: dict[str, Callable[[str], bool]] = {
     "get_cxc": lambda key: key.startswith("cxc"),
 }
 _MODULE = {"get_ventas": "ventas", "get_cxc": "ventas", "get_utilizacion_rentas": "rentas",
-           "get_historico_flota": "historico",
+           "get_historico_flota": "historico", "get_balance_flota": "flota",
            "get_mantenimiento": "mantenimiento", "get_compras": "compras", "get_pronostico": "pronostico"}
 TOOL_MODULE = _MODULE
 
@@ -136,7 +143,7 @@ async def run_tool(name: str, raw_args: dict[str, Any], *, odoo: OdooClient, cac
             corte = min(a.fecha_corte or date.today(), date.today())
             d_from, d_to, sucursal, almacen = corte - timedelta(days=30), corte, a.sucursal, None
             compania = a.compania
-        elif name == "get_pronostico":
+        elif name in ("get_pronostico", "get_balance_flota"):
             s = _ScopeArgs.model_validate(raw_args)
             d_to = date.today()
             d_from, sucursal, almacen, compania = d_to.replace(day=1), s.sucursal, s.almacen, s.compania
@@ -157,7 +164,7 @@ async def run_tool(name: str, raw_args: dict[str, Any], *, odoo: OdooClient, cac
 
     filters = KpiFilters(date_from=d_from, date_to=d_to, company_id=company_id, branch_id=branch_id,
                          warehouse_id=warehouse_id,
-                         compare="none" if name in ("get_cxc", "get_pronostico") else "previous")
+                         compare="none" if name in ("get_cxc", "get_pronostico", "get_balance_flota") else "previous")
     if scope is not None and not scope.can(_MODULE[name]):
         return {"error": "El rol del usuario no tiene acceso a esta información."}, None
     if scope is not None and getattr(scope, "scoped", False):

@@ -419,6 +419,10 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
         hint: "Se quitan del total para calcular el %. Ej.: Subasta. Vacío = toda la flota de renta.",
       },
       {
+        key: "OCCUPANCY_EXCLUDED_STATES", label: "Estados fuera del tacómetro de ocupación", type: "text",
+        hint: "Solo en Ocupación diaria (p. ej. Subasta). No cambia comisiones ni los demás módulos. Vacío = igual que la flota.",
+      },
+      {
         key: "OCCUPANCY_GOAL_PCT", label: "Meta de ocupación (%) del tacómetro", type: "float",
         hint: "Verde desde la meta; ámbar entre la utilización mínima (Alertas) y la meta; rojo debajo del mínimo.",
       },

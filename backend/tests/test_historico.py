@@ -348,3 +348,33 @@ def test_rentas_counts_units_from_fleet_and_reconciles_inventory(synced):
     assert recon["Equipo en Flota sin existencia en inventario"] == 1  # V1 (A1)
     assert recon["Flota dice rentado, inventario en almacén"] == 1  # V2 rentado pero en SAL/Stock
     assert c["diferencias_inventario"] == 3
+
+
+def test_flota_module_reads_history_and_lists_every_unit(synced):
+    settings, odoo, _ = synced
+    f = KpiFilters(date_from=TODAY.replace(day=1), date_to=TODAY)
+    k = asyncio.run(get_module_kpis(odoo, Cache(""), settings, "flota", f, use_cache=False))
+    assert k.available
+    comp = {r["label"]: r["n"] for r in next(t for t in k.tables if t.key == "composicion").rows}
+    todas = next(t for t in k.tables if t.key == "todas_unidades").rows
+    assert comp["Total registradas en Flota"] == len(todas) == 4
+    assert comp["Total activas en Flota"] == sum(r["situacion"] == "Activa" for r in todas)
+    assert all(r["baja"] for r in todas if r["situacion"] != "Activa")
+
+
+def test_ai_tool_balance_flota(synced, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.ai import tools
+    from app.ai.anonymizer import Anonymizer
+    from app.ai.tools import TOOL_MODULE, run_tool
+    settings, odoo, _ = synced
+
+    async def no_catalog(*_):  # el Odoo de prueba de flota no trae compañías ni almacenes de catálogo
+        return SimpleNamespace(companies=[], branches=[], warehouses=[])
+    monkeypatch.setattr(tools, "filter_options", no_catalog)
+    payload, k = asyncio.run(run_tool("get_balance_flota", {"almacen": None, "compania": None}, odoo=odoo,
+                                      cache=Cache(""), settings=settings, anon=Anonymizer(True)))
+    assert TOOL_MODULE["get_balance_flota"] == "flota"
+    assert "error" not in payload and k is not None and k.module == "flota" and payload["disponible"]
+    assert "Todas las unidades registradas" in " ".join(payload.get("omitido_por_privacidad", []))
