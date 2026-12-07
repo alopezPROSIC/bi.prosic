@@ -12,7 +12,8 @@ from datetime import date, timedelta
 from typing import Any
 
 from .. import odoo_mapping as M
-from .commission_plan import (Plan, base_for, calculate, depurar, get_plan_store, month_label, puesto_cuentas, tramo)
+from .commission_plan import (Plan, base_for, calculate, depurar, depurar_pagado, get_plan_store, month_label,
+                              puesto_cuentas, tramo)
 from .common import Ctx, m2o_id, m2o_label, num
 from .comisiones import _accounts, _branch_domain, _by_code, _moves, _phase01_cached, local_today, occupancy_fn
 
@@ -114,7 +115,7 @@ async def build_panel(ctx: Ctx) -> dict[str, Any]:
     plan = store.plan()
     data = {m: store.month(m) for m in months}
     today = local_today(ctx)
-    clean = await asyncio.to_thread(depurar, plan, f1["calc_invoices"])
+    clean, _ = await asyncio.to_thread(depurar_pagado, plan, f1["calc_invoices"], store.closures(), months)
     from .comisiones import ratio_fn
 
     ratios = await ratio_fn(ctx, plan, months)

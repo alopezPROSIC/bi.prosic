@@ -284,3 +284,62 @@ async def commission_panel(date_from: date = Query(...), date_to: date = Query(.
         raise HTTPException(409, str(exc)) from exc
     except OdooError as exc:
         raise HTTPException(502, f"No fue posible consultar Odoo: {exc}") from exc
+
+
+# ------------------------------------------------------------------ cierres (registro de comisiones pagadas)
+@router.get("/cierres")
+async def closures(_: User = Depends(require_admin)) -> dict[str, Any]:
+    return {"cierres": _plans().closure_list()}
+
+
+@router.get("/cierres/{month}")
+async def closure_detail(month: str = MonthPath, _: User = Depends(require_admin)) -> dict[str, Any]:
+    c = _plans().closure(month)
+    if not c:
+        raise HTTPException(404, "Ese mes no está cerrado")
+    keep = ("vendedor_id", "vendedor", "puesto", "sucursal", "facturas", "base", "pct_comision", "comision")
+    return {"mes": month, "cerrado": c["closed_at"], "por": c["closed_by"], "comision": c.get("comision", 0.0),
+            "base": c.get("base", 0.0), "vendedores": [{k: v.get(k) for k in keep} for v in c.get("vendedores", [])]}
+
+
+@router.post("/cierres/{month}")
+async def close_month(month: str = MonthPath, admin: User = Depends(require_admin), odoo: OdooClient = Depends(get_odoo),
+                      cache: Cache = Depends(get_cache), settings: Settings = Depends(runtime_settings)) -> dict[str, Any]:
+    """Cierra el mes: guarda lo que se paga (facturas depuradas y cálculo por vendedor). Desde entonces el mes se
+    muestra como se pagó y una factura ya pagada no vuelve a comisionar en meses posteriores (solo su diferencia)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from ..services.comisiones import month_snapshot
+    from ..services.common import Ctx, ModuleUnavailable
+
+    d0, d1 = month_range(month)
+    if d1 >= datetime.now(ZoneInfo(settings.ODOO_TZ)).date():
+        raise HTTPException(400, "Solo se puede cerrar un mes que ya terminó")
+    if _plans().closure(month):
+        raise HTTPException(409, "Ese mes ya está cerrado")
+    ctx = Ctx(odoo=odoo, filters=KpiFilters(date_from=d0, date_to=d1, compare="none"), tz=settings.ODOO_TZ,
+              settings=settings, cache=cache)
+    try:
+        snap = await month_snapshot(ctx, month)
+    except ModuleUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OdooError as exc:
+        raise HTTPException(502, f"No fue posible consultar Odoo: {exc}") from exc
+    try:
+        _plans().close_month(month, snap, admin.username)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _log(admin, "comisiones_cierre", f"{month}: comisión ${snap['comision']:,.2f}, "
+                                     f"{len([f for f in snap['facturas'] if f.get('estado') == 'Comisiona'])} facturas")
+    return {"cierres": _plans().closure_list()}
+
+
+@router.delete("/cierres/{month}")
+async def reopen_month(month: str = MonthPath, admin: User = Depends(require_admin)) -> dict[str, Any]:
+    try:
+        _plans().reopen_month(month)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _log(admin, "comisiones_reapertura", month)
+    return {"cierres": _plans().closure_list()}

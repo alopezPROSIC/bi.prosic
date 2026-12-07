@@ -620,6 +620,156 @@ function Statements({ mes }: { mes: string }) {
   );
 }
 
+// ------------------------------------------------------------------ cierres (registro de comisiones pagadas)
+const money = (v: number) => v.toLocaleString("es-MX", { style: "currency", currency: "MXN" });
+
+function monthName(m: string) {
+  const [y, mm] = m.split("-").map(Number);
+  return new Date(y, mm - 1, 1).toLocaleDateString("es-MX", { month: "long", year: "numeric" });
+}
+
+function Closures() {
+  const qc = useQueryClient();
+  const { data, error } = useQuery({ queryKey: ["comis-cierres"], queryFn: api.comisiones.closures });
+  const [mes, setMes] = useState(thisMonth(-1));
+  const [open, setOpen] = useState<string | null>(null);
+  const [ok, setOk] = useState<string | null>(null);
+  const detail = useQuery({ queryKey: ["comis-cierre", open], queryFn: () => api.comisiones.closure(open as string), enabled: !!open });
+  const done = (msg: string) => {
+    setOk(msg);
+    qc.invalidateQueries({ queryKey: ["comis-cierres"] });
+    qc.invalidateQueries({ queryKey: ["kpis"] });
+  };
+  const close = useMutation({ mutationFn: api.comisiones.close, onSuccess: (_r, m) => done(`Se cerró ${monthName(m)}.`) });
+  const reopen = useMutation({
+    mutationFn: api.comisiones.reopen,
+    onSuccess: (_r, m) => {
+      if (open === m) setOpen(null);
+      done(`Se reabrió ${monthName(m)}.`);
+    },
+  });
+  if (error) return <ErrorState message={(error as Error).message} />;
+  const cierres = data?.cierres ?? [];
+  const last = cierres[0]?.mes;
+  const canClose = mes < thisMonth() && (!last || mes > last);
+  return (
+    <Section
+      title="Cierres de mes · registro de comisiones pagadas"
+      hint={
+        <>
+          Cierra el mes cuando Finanzas pague las comisiones: se guarda lo pagado por factura y por vendedor. Desde entonces ese mes se muestra como se
+          pagó aunque Odoo cambie (el BI avisa la diferencia) y una factura ya pagada no vuelve a comisionar en meses posteriores: si se desconcilia y
+          se le aplica una nota de crédito, solo cuenta la diferencia (negativa) en el mes en que vuelve a quedar saldada. Los meses se cierran en orden
+          y solo se puede reabrir el último.
+        </>
+      }
+      actions={
+        <div className="flex items-center gap-2">
+          <input type="month" className="input" value={mes} max={thisMonth(-1)} onChange={(e) => e.target.value && setMes(e.target.value)} />
+          <button
+            className="btn-primary text-xs"
+            disabled={!canClose || close.isPending}
+            title={canClose ? "" : last && mes <= last ? `Ya está cerrado hasta ${monthName(last)}` : "El mes aún no termina"}
+            onClick={() =>
+              window.confirm(`¿Cerrar ${monthName(mes)}? Se guardará lo que se paga ese mes y sus facturas ya no volverán a comisionar.`) &&
+              close.mutate(mes)
+            }
+          >
+            {close.isPending ? "Cerrando…" : "Cerrar mes"}
+          </button>
+        </div>
+      }
+    >
+      <table className="w-full text-sm">
+        <thead className="text-left text-xs text-muted">
+          <tr>
+            <th className="px-2 py-2 font-medium">Mes</th>
+            <th className="px-2 py-2 text-right font-medium">Facturas pagadas</th>
+            <th className="px-2 py-2 text-right font-medium">Base comisionable</th>
+            <th className="px-2 py-2 text-right font-medium">Comisión pagada</th>
+            <th className="px-2 py-2 font-medium">Cerrado</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line/60">
+          {cierres.map((c) => (
+            <tr key={c.mes}>
+              <td className="px-2 py-1.5 capitalize">{monthName(c.mes)}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{c.facturas.toLocaleString("es-MX")}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{money(c.base)}</td>
+              <td className="px-2 py-1.5 text-right tabular-nums">{money(c.comision)}</td>
+              <td className="px-2 py-1.5 text-xs text-muted">
+                {new Date(c.cerrado).toLocaleString("es-MX")} · {c.por}
+              </td>
+              <td className="px-2 py-1.5 text-right">
+                <button className="btn-ghost border border-line text-xs" onClick={() => setOpen(open === c.mes ? null : c.mes)}>
+                  {open === c.mes ? "Ocultar" : "Vendedores"}
+                </button>{" "}
+                {c.mes === last && (
+                  <button
+                    className="btn-ghost border border-line text-xs"
+                    disabled={reopen.isPending}
+                    onClick={() =>
+                      window.confirm(`¿Reabrir ${monthName(c.mes)}? Se borra lo guardado y el mes vuelve a calcularse con lo que hoy tiene Odoo.`) &&
+                      reopen.mutate(c.mes)
+                    }
+                  >
+                    Reabrir
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+          {data && !cierres.length && (
+            <tr>
+              <td colSpan={6} className="py-4 text-center text-muted">
+                Aún no hay meses cerrados.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      {open && detail.data && (
+        <div className="mt-3 overflow-x-auto rounded border border-line p-2">
+          <h3 className="mb-1 text-sm font-semibold capitalize">Pagado en {monthName(open)}</h3>
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs text-muted">
+              <tr>
+                <th className="px-2 py-1 font-medium">Vendedor</th>
+                <th className="px-2 py-1 font-medium">Puesto</th>
+                <th className="px-2 py-1 font-medium">Sucursal</th>
+                <th className="px-2 py-1 text-right font-medium">Facturas</th>
+                <th className="px-2 py-1 text-right font-medium">Base</th>
+                <th className="px-2 py-1 text-right font-medium">% comisión</th>
+                <th className="px-2 py-1 text-right font-medium">Comisión</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line/60">
+              {detail.data.vendedores
+                .filter((v) => v.comision || v.base)
+                .sort((a, b) => b.comision - a.comision)
+                .map((v) => (
+                  <tr key={`${v.vendedor_id}-${v.sucursal}`}>
+                    <td className="px-2 py-1">{v.vendedor}</td>
+                    <td className="px-2 py-1">{v.puesto}</td>
+                    <td className="px-2 py-1">{v.sucursal}</td>
+                    <td className="px-2 py-1 text-right tabular-nums">{v.facturas}</td>
+                    <td className="px-2 py-1 text-right tabular-nums">{money(v.base)}</td>
+                    <td className="px-2 py-1 text-right tabular-nums">{v.pct_comision}%</td>
+                    <td className="px-2 py-1 text-right tabular-nums">{money(v.comision)}</td>
+                  </tr>
+                ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="mt-2">
+        <Feedback error={close.error || reopen.error || detail.error} ok={ok} />
+      </div>
+    </Section>
+  );
+}
+
 // ------------------------------------------------------------------ reglas y depuración
 const ACTION_LABEL: Record<CommissionRuleAction, string> = {
   reasignar: "Traspasar comisión",
@@ -914,14 +1064,14 @@ function RulesEditor({ initial, onSaved }: { initial: CommissionPlan; onSaved: (
 }
 
 // ------------------------------------------------------------------ pestaña
-type Sub = "plan" | "reglas" | "mes" | "envios";
+type Sub = "plan" | "reglas" | "mes" | "envios" | "cierres";
 
 export default function CommissionAdmin() {
   const qc = useQueryClient();
   const { data, isLoading, error } = useQuery({ queryKey: ["comis-plan"], queryFn: api.comisiones.plan });
   const [sub, setSub] = useState<Sub>(() => {
     const s = new URLSearchParams(window.location.search).get("sub");
-    return s === "reglas" || s === "mes" || s === "envios" ? s : "plan";
+    return s === "reglas" || s === "mes" || s === "envios" || s === "cierres" ? s : "plan";
   });
   const [mes, setMes] = useState(thisMonth(-1));
   if (error) return <ErrorState message={(error as Error).message} />;
@@ -931,6 +1081,7 @@ export default function CommissionAdmin() {
     { key: "reglas", label: "Reglas y depuración" },
     { key: "mes", label: "Metas y comparativo del mes" },
     { key: "envios", label: "Estados de cuenta" },
+    { key: "cierres", label: "Cierres de mes" },
   ];
   return (
     <div className="space-y-4">
@@ -960,6 +1111,7 @@ export default function CommissionAdmin() {
       {sub === "reglas" && <RulesEditor initial={data.plan} onSaved={() => qc.invalidateQueries({ queryKey: ["comis-plan"] })} />}
       {sub === "mes" && <MonthEditor plan={data.plan} mes={mes} />}
       {sub === "envios" && <Statements mes={mes} />}
+      {sub === "cierres" && <Closures />}
     </div>
   );
 }

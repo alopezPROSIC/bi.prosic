@@ -324,6 +324,25 @@ export interface CommissionMonthResponse {
   updated_at: string | null;
   updated_by: string | null;
 }
+export interface CommissionClosure {
+  mes: string;
+  cerrado: string;
+  por: string;
+  comision: number;
+  base: number;
+  facturas: number;
+  vendedores: number;
+}
+
+export interface CommissionClosureDetail {
+  mes: string;
+  cerrado: string;
+  por: string;
+  comision: number;
+  base: number;
+  vendedores: { vendedor_id: number | null; vendedor: string; puesto: string; sucursal: string; facturas: number; base: number; pct_comision: number; comision: number }[];
+}
+
 export interface CommissionSending {
   smtp: boolean;
   automatico: boolean;

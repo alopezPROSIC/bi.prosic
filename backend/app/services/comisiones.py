@@ -23,7 +23,7 @@ from typing import Any
 
 from .. import odoo_mapping as M
 from ..schemas.kpis import Chart, ChartSeries, Column, KpiCard, Table
-from .commission_plan import calculate, depurar, get_plan_store, month_range, months_between
+from .commission_plan import calculate, depurar_pagado, get_plan_store, month_range, months_between
 from .common import Ctx, ModuleUnavailable, card, m2o_id, m2o_label, num, periods
 
 Result = tuple[list[KpiCard], list[Chart], list[Table]]
@@ -595,7 +595,9 @@ async def calc_section(ctx: Ctx, invoices: list[dict[str, Any]], months: list[st
     store = get_plan_store(settings.HISTORY_DB_PATH if settings else "")
     plan = store.plan()
     data = {m: store.month(m) for m in months}
-    clean = await asyncio.to_thread(depurar, plan, invoices)
+    clean, paid_notes = await asyncio.to_thread(depurar_pagado, plan, invoices, store.closures(), months)
+    for n in paid_notes:
+        ctx.note(n)
     ratios = await ratio_fn(ctx, plan, months)
     rows = await asyncio.to_thread(calculate, plan, data, invoices, occupancy_fn(ctx), local_today(ctx), clean, ratios)
     if ctx.filters.branch_id or ctx.filters.allowed_branch_ids:
@@ -691,6 +693,25 @@ async def calc_section(ctx: Ctx, invoices: list[dict[str, Any]], months: list[st
              "mes; el tabulador, las metas, el factor de ocupación y el cálculo manual de Finanzas se capturan en "
              "Administración → Comisiones.")
     return cards, charts, tables
+
+
+async def month_snapshot(ctx: Ctx, month: str) -> dict[str, Any]:
+    """Lo que se paga del mes (para el cierre): facturas depuradas y cálculo por vendedor, con el registro de los
+    cierres anteriores ya aplicado. ``ctx.filters`` debe abarcar el mes completo y sin filtros de sucursal."""
+    import asyncio
+
+    f1 = await _phase01_cached(ctx)
+    store = get_plan_store(ctx.settings.HISTORY_DB_PATH if ctx.settings else "")
+    plan = store.plan()
+    clean, _ = await asyncio.to_thread(depurar_pagado, plan, f1["calc_invoices"], store.closures(), [month])
+    ratios = await ratio_fn(ctx, plan, [month])
+    rows = await asyncio.to_thread(calculate, plan, {month: store.month(month)}, f1["calc_invoices"], occupancy_fn(ctx),
+                                   local_today(ctx), clean, ratios)
+    facturas = [r for r in clean if (r.get("fecha_cobro") or "")[:7] == month]
+    vendedores = [r for r in rows if r["mes"] == month]
+    return {"facturas": facturas, "vendedores": vendedores,
+            "comision": round(sum(r["comision"] for r in vendedores), 2),
+            "base": round(sum(r["base_comisionable"] for r in facturas if r.get("estado") == "Comisiona"), 2)}
 
 
 DEPURADAS_COLS = [

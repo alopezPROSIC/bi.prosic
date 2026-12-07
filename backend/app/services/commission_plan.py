@@ -298,6 +298,8 @@ CREATE TABLE IF NOT EXISTS commission_plan (id INTEGER PRIMARY KEY CHECK (id = 1
 CREATE TABLE IF NOT EXISTS commission_month (month TEXT PRIMARY KEY, doc TEXT NOT NULL, updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS commission_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS commission_close (month TEXT PRIMARY KEY, doc TEXT NOT NULL, closed_at TEXT NOT NULL,
+    closed_by TEXT NOT NULL);
 """
 
 
@@ -360,6 +362,49 @@ class PlanStore:
                                (month, data.model_dump_json(), _now(), by))
             self._bump()
 
+    # ---------------------------------------------------------- cierres (registro de comisiones pagadas)
+    def closures(self) -> dict[str, list[dict[str, Any]]]:
+        """Facturas depuradas de cada mes cerrado (lo que se pagó), por mes."""
+        with self._lock:
+            rows = self._conn.execute("SELECT month, doc FROM commission_close ORDER BY month").fetchall()
+        return {r["month"]: json.loads(r["doc"])["facturas"] for r in rows}
+
+    def closure(self, month: str) -> dict[str, Any] | None:
+        r = self._one("SELECT doc, closed_at, closed_by FROM commission_close WHERE month = ?", (month,))
+        return {**json.loads(r["doc"]), "closed_at": r["closed_at"], "closed_by": r["closed_by"]} if r else None
+
+    def closure_list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT month, doc, closed_at, closed_by FROM commission_close "
+                                      "ORDER BY month DESC").fetchall()
+        out = []
+        for r in rows:
+            d = json.loads(r["doc"])
+            out.append({"mes": r["month"], "cerrado": r["closed_at"], "por": r["closed_by"],
+                        "comision": d.get("comision", 0.0), "base": d.get("base", 0.0),
+                        "facturas": len([f for f in d["facturas"] if f.get("estado") == "Comisiona"]),
+                        "vendedores": len([v for v in d.get("vendedores", []) if v.get("comision")])})
+        return out
+
+    def close_month(self, month: str, doc: dict[str, Any], by: str) -> None:
+        if not MONTH_RE.match(month):
+            raise ValueError("Mes inválido (AAAA-MM)")
+        with self._lock, self._conn:
+            last = self._conn.execute("SELECT MAX(month) AS m FROM commission_close").fetchone()["m"]
+            if last and month <= last:
+                raise ValueError(f"Ya está cerrado {last}: solo se puede cerrar un mes posterior")
+            self._conn.execute("INSERT INTO commission_close VALUES (?, ?, ?, ?)",
+                               (month, json.dumps(doc, ensure_ascii=False, default=str), _now(), by))
+            self._bump()
+
+    def reopen_month(self, month: str) -> None:
+        with self._lock, self._conn:
+            last = self._conn.execute("SELECT MAX(month) AS m FROM commission_close").fetchone()["m"]
+            if last != month:
+                raise ValueError("Solo se puede reabrir el último mes cerrado" if last else "No hay meses cerrados")
+            self._conn.execute("DELETE FROM commission_close WHERE month = ?", (month,))
+            self._bump()
+
     def get(self, k: str) -> str | None:
         r = self._one("SELECT v FROM commission_meta WHERE k = ?", (k,))
         return r["v"] if r else None
@@ -371,7 +416,7 @@ class PlanStore:
 
     def clear(self) -> None:  # pruebas
         with self._lock, self._conn:
-            for t in ("commission_plan", "commission_month", "commission_meta"):
+            for t in ("commission_plan", "commission_month", "commission_meta", "commission_close"):
                 self._conn.execute(f"DELETE FROM {t}")
 
 
@@ -535,6 +580,97 @@ def depurar(plan: Plan, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
             row["base_comisionable"] = 0.0 if motivo else round(base_for(row, dep.cuentas, dep.notas_credito), 2)
             out.append(row)
     return out
+
+
+def _weighted(rows: list[dict[str, Any]]) -> dict[str, float]:
+    """Cuentas de una factura sumando sus renglones que comisionan (cada uno por su participación)."""
+    out: dict[str, float] = defaultdict(float)
+    for r in rows:
+        if r.get("estado") != "Comisiona":
+            continue
+        cuentas = r.get("cuentas")
+        for c, v in (cuentas.items() if cuentas is not None else [("_base", r["base"])]):
+            out[c] += v * r.get("_share", 1.0)
+    return out
+
+
+def _differs(a: dict[str, float], b: dict[str, float]) -> bool:
+    return any(abs(a.get(k, 0.0) - b.get(k, 0.0)) >= 0.01 for k in set(a) | set(b))
+
+
+def apply_paid(plan: Plan, clean: list[dict[str, Any]], closures: dict[str, list[dict[str, Any]]],
+               months: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Registro de comisiones pagadas (meses cerrados).
+
+    - Un mes cerrado se muestra como se pagó: sus facturas depuradas son las guardadas al cerrarlo, aunque Odoo haya
+      cambiado después (se avisa la diferencia, para capturarla como ajuste si procede).
+    - En un mes abierto, una factura que ya se pagó en un cierre anterior (p. ej. se desconcilió el pago y se aplicó
+      una nota de crédito) solo comisiona la diferencia contra lo pagado; si no cambió, no comisiona («Ya pagada»).
+    """
+    if not closures:
+        return clean, []
+    dep = plan.depuracion
+    paid: dict[Any, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    paid_month: dict[Any, str] = {}
+    for m, rows in sorted(closures.items()):
+        for iid, tot in _group_weighted(rows).items():
+            for c, v in tot.items():
+                paid[iid][c] += v
+            paid_month[iid] = m
+    by_id: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for r in clean:
+        by_id[r.get("_id")].append(r)
+    frozen = {m: _group(closures[m]) for m in months if m in closures}
+    changed: dict[str, list[float]] = defaultdict(lambda: [0, 0.0])
+    out: list[dict[str, Any]] = []
+    for iid, rows in by_id.items():
+        m = (rows[0].get("fecha_cobro") or "")[:7]
+        if m in frozen:  # mes cerrado: cuenta lo guardado
+            live, snap = _weighted(rows), _weighted(frozen[m].get(iid, []))
+            if _differs(live, snap):
+                changed[m][0] += 1
+                changed[m][1] += sum(live.values()) - sum(snap.values())
+            continue
+        ok = [r for r in rows if r.get("estado") == "Comisiona"]
+        if iid in paid_month and ok:
+            label = month_label(paid_month[iid])
+            diff = {c: v - paid[iid].get(c, 0.0) for c, v in _weighted(ok).items()}
+            for c, v in paid[iid].items():
+                diff.setdefault(c, -v)
+            for r in ok:
+                if not _differs(diff, {}):
+                    r.update(estado="No comisiona", motivo=f"Ya pagada en el cierre de {label}", base_comisionable=0.0)
+                    continue
+                r["cuentas"] = {c: round(v, 2) for c, v in diff.items() if c != "_base"} if "_base" not in diff else None
+                r["base"] = round(sum(diff.values()), 2)
+                r["regla"] = "; ".join(x for x in (r.get("regla"), f"Diferencia contra lo pagado en {label}") if x)
+                r["base_comisionable"] = round(base_for(r, dep.cuentas, dep.notas_credito), 2)
+        out.extend(rows)
+    for m in months:
+        if m in closures:
+            out.extend({**r} for r in closures[m])
+    notes = [f"{month_label(m)} está cerrado: se muestra lo que se pagó. {n:.0f} factura(s) cambiaron en Odoo después del "
+             f"cierre (diferencia de base cobrada ${v:,.2f}); si procede, captura un ajuste en el mes en curso."
+             for m, (n, v) in sorted(changed.items())]
+    notes += [f"{month_label(m)} está cerrado: se muestra lo que se pagó." for m in months if m in closures and m not in changed]
+    return out, notes
+
+
+def _group(rows: list[dict[str, Any]]) -> dict[Any, list[dict[str, Any]]]:
+    g: dict[Any, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        g[r.get("_id")].append(r)
+    return g
+
+
+def _group_weighted(rows: list[dict[str, Any]]) -> dict[Any, dict[str, float]]:
+    return {iid: w for iid, rs in _group(rows).items() if (w := _weighted(rs))}
+
+
+def depurar_pagado(plan: Plan, invoices: list[dict[str, Any]], closures: dict[str, list[dict[str, Any]]],
+                   months: list[str]) -> tuple[list[dict[str, Any]], list[str]]:
+    """Depuración del plan + registro de comisiones pagadas."""
+    return apply_paid(plan, depurar(plan, invoices), closures, months)
 
 
 def puesto_cuentas(plan: Plan, p: Puesto | None) -> list[str]:
