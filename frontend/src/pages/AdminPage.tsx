@@ -391,6 +391,10 @@ const GROUPS: { title: string; fields: FieldDef[] }[] = [
       },
       { key: "COMMISSION_REPORT_DAY", label: "Día del mes de envío (mes anterior)", type: "int" },
       { key: "COMMISSION_REPORT_CC", label: "Copia a (correos de Finanzas, separados por coma)", type: "text" },
+      {
+        key: "COMMISSION_GROSSUP_PARTNERS", label: "Clientes intercompañía: comisionar sobre el precio al cliente", type: "text",
+        hint: "Nombre o RFC, separados por coma (p. ej. ARRENDADORA PROSIC). Se quita el descuento de cada línea (el 5 % de precios de transferencia). Vacío = sin ajuste.",
+      },
     ],
   },
   {

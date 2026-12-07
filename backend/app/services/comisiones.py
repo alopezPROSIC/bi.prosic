@@ -72,7 +72,7 @@ async def _income_lines(ctx: Ctx, accs: dict[str, Any], domain: list[Any]) -> li
     return await ctx.odoo.search_read(
         "account.move.line",
         [("parent_state", "=", "posted"), ("account_id", "in", sorted(accs["income"]))] + domain,
-        ["date", "move_id", "partner_id", "account_id", "debit", "credit", "cost_center_id", "product_id"],
+        ["date", "move_id", "partner_id", "account_id", "debit", "credit", "cost_center_id", "product_id", "discount"],
         order="date, id", limit=100000)
 
 
@@ -93,28 +93,39 @@ def _public(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------- base de comisión
-async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -> dict[str, Any]:
-    """Facturas con ingresos de comisión que quedaron saldadas en el periodo (incluidas / excluidas con motivo)."""
-    empty: dict[str, Any] = {"included": [], "excluded": [], "by_account": {}}
-    d0, d1 = period[0].isoformat(), period[1].isoformat()
-    partials = await ctx.odoo.search_read(
-        "account.partial.reconcile",
-        [("max_date", ">=", d0), ("max_date", "<=", d1), ("debit_move_id.move_id.move_type", "=", "out_invoice")],
-        ["debit_move_id"], limit=100000)
-    recv_ids = {m2o_id(p["debit_move_id"]) for p in partials}
-    if not recv_ids:
-        return empty
-    recv = await ctx.odoo.search_read("account.move.line", [("id", "in", sorted(recv_ids))], ["move_id"], limit=len(recv_ids))
-    inv_ids = {m2o_id(r["move_id"]) for r in recv}
+async def grossup_partners(ctx: Ctx) -> set[int]:
+    """Clientes intercompañía (COMMISSION_GROSSUP_PARTNERS) cuya base es el precio al cliente final.
 
-    # solo facturas con ingresos de las cuentas de comisión (y de la sucursal filtrada)
-    lines = await _income_lines(ctx, accs, [("move_id", "in", sorted(inv_ids))] + _branch_domain(ctx, "move_id."))
-    inv_ids = {m2o_id(l["move_id"]) for l in lines}
-    if not inv_ids:
-        return empty
-    inv = await _moves(ctx, inv_ids)
+    A ARRENDADORA PROSIC se le factura el precio del cliente con 5 % de descuento en cada línea (precios de
+    transferencia); la comisión se paga sobre el precio al cliente, que se recupera dividiendo el neto de cada línea
+    entre (1 − descuento)."""
+    raw = getattr(ctx.settings, "COMMISSION_GROSSUP_PARTNERS", "") if ctx.settings is not None else ""
+    names = [x.strip() for x in (raw or "").split(",") if x.strip()]
+    if not names:
+        return set()
+    leaves: list[Any] = []
+    for x in names:
+        leaves += [("name", "ilike", x), ("vat", "ilike", x)]
+    try:
+        rows = await ctx.odoo.search_read("res.partner", ["|"] * (len(leaves) - 1) + leaves, ["id"], limit=1000)
+    except Exception as exc:  # noqa: BLE001 — sin ajuste, con observación
+        ctx.note(f"No se pudieron leer los clientes intercompañía ({exc}); se comisiona el importe facturado.")
+        return set()
+    return {r["id"] for r in rows}
 
-    # TODO lo que saldó cada factura (también pagos de meses anteriores): cuentas por cobrar de la factura
+
+def _client_net(l: dict[str, Any], gross: set[int]) -> float:
+    """Neto de la línea; para clientes intercompañía, el precio al cliente (sin el descuento de la línea)."""
+    v = _net(l)
+    d = num(l.get("discount"))
+    if gross and m2o_id(l.get("partner_id")) in gross and 0 < d < 100:
+        return v / (1 - d / 100)
+    return v
+
+
+async def _settlement(ctx: Ctx, accs: dict[str, Any], inv_ids: set[int], gross: set[int]) -> tuple[dict[int, dict[str, Any]], dict[int, dict[int, float]]]:
+    """Cómo se saldó cada factura (TODOS sus cobros, también de meses anteriores) y las notas de crédito aplicadas
+    por cuenta de ingreso."""
     rlines = await ctx.odoo.search_read(
         "account.move.line", [("move_id", "in", sorted(inv_ids)), ("account_id", "in", sorted(accs["receivable"]))],
         ["move_id", "matched_credit_ids"], limit=100000)
@@ -134,12 +145,12 @@ async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -
         for l in await ctx.odoo.search_read(
                 "account.move.line", [("move_id", "in", sorted(refund_ids)),
                                       ("account_id", "in", sorted(accs["advance"] | accs["income"]))],
-                ["move_id", "account_id", "debit", "credit"], limit=100000):
+                ["move_id", "account_id", "debit", "credit", "discount", "partner_id"], limit=100000):
             mid, acc = m2o_id(l["move_id"]), m2o_id(l["account_id"])
             if acc in accs["advance"]:
                 advance_refunds.add(mid)
             else:
-                refund_by_acc[mid][acc] += _net(l)
+                refund_by_acc[mid][acc] += _client_net(l, gross)
 
     def kind(cp_line: dict[str, Any]) -> str:
         mid = m2o_id(cp_line["move_id"])
@@ -166,59 +177,173 @@ async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -
         s["last"] = max(s["last"], p["max_date"] or "")
         if k in ("nc", "anticipo"):
             s["refunds"].add(m2o_id(cp["move_id"]))
+    return settle, refund_by_acc
 
-    income_by_inv: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
-    cc_by_inv: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-    for l in lines:
-        iid = m2o_id(l["move_id"])
-        income_by_inv[iid][m2o_id(l["account_id"])] += _net(l)
-        cc_by_inv[iid][m2o_label(l["cost_center_id"]) or "Sin centro de costo"] += _net(l)
 
+def _exclusion(a: dict[str, float], dias: int | None) -> str | None:
+    cash = a["dinero"] + a["anticipo"]
+    if cash <= TOL:
+        return "nc_100" if a["nc"] > TOL and a["poliza"] <= TOL else "poliza"
+    if a["poliza"] > TOL:
+        return "mixta"
+    if dias is not None and dias > M.COMMISSION_MAX_DAYS:
+        return "mas_365"
+    return None
+
+
+async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -> dict[str, Any]:
+    """Facturas con ingresos de comisión que quedaron saldadas en el periodo (incluidas / excluidas con motivo) y
+    notas de crédito posteriores del periodo (restan en el mes en que se emiten)."""
+    empty: dict[str, Any] = {"included": [], "excluded": [], "by_account": {}}
+    d0, d1 = period[0].isoformat(), period[1].isoformat()
+    gross = await grossup_partners(ctx)
+    partials = await ctx.odoo.search_read(
+        "account.partial.reconcile",
+        [("max_date", ">=", d0), ("max_date", "<=", d1), ("debit_move_id.move_id.move_type", "=", "out_invoice")],
+        ["debit_move_id"], limit=100000)
+    recv_ids = {m2o_id(p["debit_move_id"]) for p in partials}
     included, excluded = [], []
     by_account: dict[int, float] = defaultdict(float)
-    for iid, m in inv.items():
-        s = settle.get(iid)
-        if not s or abs(num(m["amount_residual_signed"])) > TOL:
-            continue  # aún tiene saldo: comisionará el mes en que se termine de cobrar
-        if not (d0 <= s["last"] <= d1):
-            continue  # se terminó de saldar en otro mes
-        a = s["amounts"]
-        accounts: dict[int, float] = defaultdict(float, income_by_inv[iid])
-        for r in s["refunds"]:
-            for acc, v in refund_by_acc[r].items():
-                accounts[acc] += v
-        income = sum(income_by_inv[iid].values())
-        nc = sum(accounts.values()) - income
-        cc = max(cc_by_inv[iid].items(), key=lambda kv: abs(kv[1]))[0]
-        row = {"_id": iid, "factura": m["name"], "fecha_factura": m["invoice_date"] or m["date"],
-               "fecha_cobro": s["last"], "cliente": m2o_label(m["partner_id"]),
-               "vendedor": m2o_label(m["invoice_user_id"]) or "Sin vendedor", "vendedor_id": m2o_id(m["invoice_user_id"]),
-               "sucursal": m2o_label(m["branch_office_id"]) or "Sin sucursal", "sucursal_id": m2o_id(m["branch_office_id"]),
-               "centro_costo": cc,
-               "ingreso": round(income, 2), "nc": round(nc, 2), "base": round(income + nc, 2),
-               "cobro": ", ".join(KIND_LABEL[k] for k in sorted(s["kinds"])), "estado_pago": m["payment_state"],
-               # desglose por cuenta (para la depuración: cuentas que comisionan y notas de crédito)
-               "cuentas": _by_code(accs, accounts), "ingreso": _by_code(accs, income_by_inv[iid])}
-        try:
-            row["dias"] = (date.fromisoformat(s["last"]) - date.fromisoformat(row["fecha_factura"])).days
-        except (TypeError, ValueError):
-            row["dias"] = None
-        cash = a["dinero"] + a["anticipo"]
-        if cash <= TOL:
-            reason = "nc_100" if a["nc"] > TOL and a["poliza"] <= TOL else "poliza"
-        elif a["poliza"] > TOL:
-            reason = "mixta"
-        elif row["dias"] is not None and row["dias"] > M.COMMISSION_MAX_DAYS:
-            reason = "mas_365"
-        else:
-            reason = None
-        if reason:
-            excluded.append({**row, "motivo": REASONS[reason], "motivo_key": reason})
-        else:
-            included.append(row)
-            for acc, v in accounts.items():
-                by_account[acc] += v
+    if recv_ids:
+        recv = await ctx.odoo.search_read("account.move.line", [("id", "in", sorted(recv_ids))], ["move_id"], limit=len(recv_ids))
+        inv_ids = {m2o_id(r["move_id"]) for r in recv}
+        # solo facturas con ingresos de las cuentas de comisión (y de la sucursal filtrada)
+        lines = await _income_lines(ctx, accs, [("move_id", "in", sorted(inv_ids))] + _branch_domain(ctx, "move_id."))
+        inv_ids = {m2o_id(l["move_id"]) for l in lines}
+    else:
+        lines, inv_ids = [], set()
+    if inv_ids:
+        inv = await _moves(ctx, inv_ids)
+        settle, refund_by_acc = await _settlement(ctx, accs, inv_ids, gross)
+        income_by_inv: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+        cc_by_inv: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        uplift: dict[int, float] = defaultdict(float)
+        for l in lines:
+            iid = m2o_id(l["move_id"])
+            v = _client_net(l, gross)
+            income_by_inv[iid][m2o_id(l["account_id"])] += v
+            uplift[iid] += v - _net(l)
+            cc_by_inv[iid][m2o_label(l["cost_center_id"]) or "Sin centro de costo"] += _net(l)
+
+        for iid, m in inv.items():
+            s = settle.get(iid)
+            if not s or abs(num(m["amount_residual_signed"])) > TOL:
+                continue  # aún tiene saldo: comisionará el mes en que se termine de cobrar
+            if not (d0 <= s["last"] <= d1):
+                continue  # se terminó de saldar en otro mes
+            accounts: dict[int, float] = defaultdict(float, income_by_inv[iid])
+            for r in s["refunds"]:
+                for acc, v in refund_by_acc[r].items():
+                    accounts[acc] += v
+            income = sum(income_by_inv[iid].values())
+            nc = sum(accounts.values()) - income
+            cc = max(cc_by_inv[iid].items(), key=lambda kv: abs(kv[1]))[0]
+            row = {"_id": iid, "factura": m["name"], "fecha_factura": m["invoice_date"] or m["date"],
+                   "fecha_cobro": s["last"], "cliente": m2o_label(m["partner_id"]),
+                   "vendedor": m2o_label(m["invoice_user_id"]) or "Sin vendedor", "vendedor_id": m2o_id(m["invoice_user_id"]),
+                   "sucursal": m2o_label(m["branch_office_id"]) or "Sin sucursal", "sucursal_id": m2o_id(m["branch_office_id"]),
+                   "centro_costo": cc, "ajuste_cliente": round(uplift[iid], 2),
+                   "nc": round(nc, 2), "base": round(income + nc, 2),
+                   "cobro": ", ".join(KIND_LABEL[k] for k in sorted(s["kinds"])), "estado_pago": m["payment_state"],
+                   # desglose por cuenta (para la depuración: cuentas que comisionan y notas de crédito)
+                   "cuentas": _by_code(accs, accounts), "ingreso": _by_code(accs, income_by_inv[iid])}
+            try:
+                row["dias"] = (date.fromisoformat(s["last"]) - date.fromisoformat(row["fecha_factura"])).days
+            except (TypeError, ValueError):
+                row["dias"] = None
+            reason = _exclusion(s["amounts"], row["dias"])
+            if reason:
+                excluded.append({**row, "motivo": REASONS[reason], "motivo_key": reason})
+            else:
+                included.append(row)
+                for acc, v in accounts.items():
+                    by_account[acc] += v
+    later = await _later_refunds(ctx, accs, d0, d1, gross)
+    for row in later:
+        included.append(row)
+        for acc, v in row.pop("_accounts").items():
+            by_account[acc] += v
+    if not (included or excluded):
+        return empty
     return {"included": included, "excluded": excluded, "by_account": by_account}
+
+
+async def _later_refunds(ctx: Ctx, accs: dict[str, Any], d0: str, d1: str, gross: set[int]) -> list[dict[str, Any]]:
+    """Notas de crédito emitidas en el periodo sobre facturas que YA comisionaron (cobradas al 100 % con dinero o
+    anticipo). Regla de Finanzas: la nota de crédito se descuenta al vendedor de la factura en el mes en que se
+    emite. No se toman las que se aplicaron contra una factura (esas ya se restan al saldarla)."""
+    refunds = await ctx.odoo.search_read(
+        "account.move", [("move_type", "=", "out_refund"), ("state", "=", "posted"), ("date", ">=", d0),
+                         ("date", "<=", d1), ("reversed_entry_id", "!=", False)],
+        ["name", "date", "invoice_date", "partner_id", "reversed_entry_id"], limit=100000)
+    if not refunds:
+        return []
+    ref_ids = {r["id"] for r in refunds}
+    rlines = await ctx.odoo.search_read(
+        "account.move.line", [("move_id", "in", sorted(ref_ids)), ("account_id", "in", sorted(accs["receivable"]))],
+        ["move_id", "matched_debit_ids"], limit=100000)
+    pids = sorted({p for r in rlines for p in r["matched_debit_ids"]})
+    applied: set[int] = set()
+    if pids:
+        parts = await ctx.odoo.search_read("account.partial.reconcile", [("id", "in", pids)],
+                                           ["debit_move_id", "credit_move_id"], limit=len(pids))
+        dl_ids = sorted({m2o_id(p["debit_move_id"]) for p in parts})
+        dlines = {d["id"]: m2o_id(d["move_id"]) for d in await ctx.odoo.search_read(
+            "account.move.line", [("id", "in", dl_ids)], ["move_id"], limit=len(dl_ids) or 1)}
+        dmoves = await _moves(ctx, set(dlines.values()))
+        credit_to_ref = {r["id"]: m2o_id(r["move_id"]) for r in rlines}
+        for p in parts:
+            target = dmoves.get(dlines.get(m2o_id(p["debit_move_id"])) or 0, {})
+            if target.get("move_type") == "out_invoice":
+                applied.add(credit_to_ref.get(m2o_id(p["credit_move_id"])))
+    refunds = [r for r in refunds if r["id"] not in applied]
+    if not refunds:
+        return []
+    ref_lines = await _income_lines(ctx, accs, [("move_id", "in", sorted(r["id"] for r in refunds))])
+    by_ref: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    for l in ref_lines:
+        by_ref[m2o_id(l["move_id"])][m2o_id(l["account_id"])] += _client_net(l, gross)
+    refunds = [r for r in refunds if by_ref.get(r["id"])]
+    orig_ids = {m2o_id(r["reversed_entry_id"]) for r in refunds}
+    if not orig_ids:
+        return []
+    orig = await _moves(ctx, orig_ids)
+    settle, _ = await _settlement(ctx, accs, orig_ids, gross)
+    orig_lines = await _income_lines(ctx, accs, [("move_id", "in", sorted(orig_ids))])
+    orig_income: dict[int, dict[int, float]] = defaultdict(lambda: defaultdict(float))
+    orig_cc: dict[int, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for l in orig_lines:
+        oid = m2o_id(l["move_id"])
+        orig_income[oid][m2o_id(l["account_id"])] += _client_net(l, gross)
+        orig_cc[oid][m2o_label(l["cost_center_id"]) or "Sin centro de costo"] += _net(l)
+    allowed = set(ctx.branch_ids())
+    out = []
+    for r in refunds:
+        oid = m2o_id(r["reversed_entry_id"])
+        o, s = orig.get(oid), settle.get(oid)
+        if not o or not s or abs(num(o["amount_residual_signed"])) > TOL or not s["last"] or s["last"] > r["date"]:
+            continue  # la factura original aún no comisiona (o no se saldó antes de la nota)
+        try:
+            dias = (date.fromisoformat(s["last"]) - date.fromisoformat(o["invoice_date"] or o["date"])).days
+        except (TypeError, ValueError):
+            dias = None
+        if _exclusion(s["amounts"], dias):
+            continue  # la factura original no comisionó: su nota de crédito tampoco resta
+        if allowed and m2o_id(o["branch_office_id"]) not in allowed:
+            continue
+        nets = by_ref[r["id"]]
+        total = sum(nets.values())
+        cuentas = {**{c: 0.0 for c in _by_code(accs, orig_income[oid])}, **_by_code(accs, nets)}
+        out.append({"_id": r["id"], "factura": r["name"], "fecha_factura": r["invoice_date"] or r["date"],
+                    "fecha_cobro": r["date"], "dias": None, "cliente": m2o_label(r["partner_id"]),
+                    "vendedor": m2o_label(o["invoice_user_id"]) or "Sin vendedor", "vendedor_id": m2o_id(o["invoice_user_id"]),
+                    "sucursal": m2o_label(o["branch_office_id"]) or "Sin sucursal", "sucursal_id": m2o_id(o["branch_office_id"]),
+                    "centro_costo": (max(orig_cc[oid].items(), key=lambda kv: abs(kv[1]))[0] if orig_cc.get(oid)
+                                     else "Sin centro de costo"),
+                    "ajuste_cliente": 0.0, "nc": round(total, 2), "base": round(total, 2),
+                    "cobro": f"Nota de crédito posterior a {o['name']}", "estado_pago": "", "posterior": o["name"],
+                    "cuentas": cuentas, "ingreso": _by_code(accs, orig_income[oid]), "_accounts": dict(nets)})
+    return out
 
 
 # --------------------------------------------------------------------- módulo
@@ -239,7 +364,8 @@ async def _phase01_cached(ctx: Ctx) -> dict[str, Any]:
     from .registry import seconds_until_sync
 
     cache = getattr(ctx, "cache", None)
-    key = make_key("comis-f5", ctx.filters.model_dump(mode="json"))
+    key = make_key("comis-f6", ctx.filters.model_dump(mode="json"),
+                   getattr(ctx.settings, "COMMISSION_GROSSUP_PARTNERS", ""))
     if cache is not None:
         hit = await cache.get_json(key)
         if hit:
@@ -291,8 +417,8 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
         card("base_comision", "Cobrado al 100 % (todas las cuentas de ingreso)", base, base_prev,
              hint="Antes de la depuración: facturas saldadas en el periodo con dinero o anticipo, menos sus notas de "
                   "crédito. Lo que comisiona es la «Base comisionable tras depuración»"),
-        card("facturas_cobradas", "Facturas que comisionan", len(inc),
-             len(res_prev["included"]) if res_prev else None, unit="count"),
+        card("facturas_cobradas", "Facturas que comisionan", len([r for r in inc if not r.get("posterior")]),
+             len([r for r in res_prev["included"] if not r.get("posterior")]) if res_prev else None, unit="count"),
         card("facturas_excluidas", "Facturas saldadas que NO comisionan", len(exc), unit="count", higher_is_better=False,
              hint="Cancelaciones, pólizas o cobro +365 días: ver tabla"),
         card("facturacion_comision", "Facturación del periodo en cuentas de comisión (neta)", billed,
@@ -320,7 +446,8 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
                 Column(key="cliente", label="Cliente", entity="cliente"),
                 Column(key="vendedor", label="Vendedor", entity="vendedor"), Column(key="sucursal", label="Sucursal"),
                 Column(key="centro_costo", label="Centro de costo"), money("ingreso", "Ingreso facturado"),
-                money("nc", "Notas de crédito"), money("base", "Cobrado (todas las cuentas)"), Column(key="cobro", label="Saldada con")]
+                money("ajuste_cliente", "Ajuste a precio al cliente"), money("nc", "Notas de crédito"),
+                money("base", "Cobrado (todas las cuentas)"), Column(key="cobro", label="Saldada con")]
     tables = [
         Table(key="base_cuenta", title="Cobrado al 100 % por cuenta contable (solo comisionan las cuentas del plan)",
               columns=[Column(key="cuenta", label="Cuenta"), money("base", "Cobrado (subtotal sin IVA)"),
@@ -347,10 +474,19 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
              "pasarelas) o con aplicación de anticipo, si no pasaron más de 365 días desde su emisión.")
     ctx.note("Las facturas con anticipo aplicado (Odoo las marca «Revertido») y las canceladas con póliza de diario "
              "(Odoo las marca «Pagado») se clasifican automáticamente; revisa la tabla de excluidas.")
+    uplift = sum(r.get("ajuste_cliente") or 0 for r in inc)
+    if uplift:
+        ctx.note(f"Facturas intercompañía (p. ej. ARRENDADORA PROSIC): se comisiona el precio al cliente final, sin el "
+                 f"descuento de precios de transferencia de cada línea (+${uplift:,.2f} en el periodo; columna «Ajuste a "
+                 "precio al cliente»).")
+    later = [r for r in inc if r.get("posterior")]
+    if later:
+        ctx.note(f"{len(later)} nota(s) de crédito emitida(s) en el periodo sobre facturas que ya comisionaron: restan "
+                 f"${-sum(r['base'] for r in later):,.2f} al vendedor de la factura original en el mes en que se emiten.")
     if ctx.filters.branch_id or ctx.filters.allowed_branch_ids:
         ctx.note("Filtrado por la sucursal de la factura.")
     calc_keys = ("_id", "factura", "fecha_factura", "fecha_cobro", "dias", "cliente", "base", "vendedor", "vendedor_id",
-                 "sucursal", "sucursal_id", "centro_costo", "cuentas", "ingreso", "motivo_key")
+                 "sucursal", "sucursal_id", "centro_costo", "cuentas", "ingreso", "motivo_key", "posterior")
     return cards, charts, tables, [{k: r.get(k) for k in calc_keys} for r in calc_inc], calc_months
 
 
@@ -591,6 +727,8 @@ def depurated_row(r: dict[str, Any], cuentas: list[str] | None = None, puestos_p
             and abs(out["base"]) >= 0.005):
         out["estado"] = "Solo para puestos con otras cuentas" if puestos_propios else "No comisiona"
         out["motivo"] = f"Sin ingresos en las cuentas que comisionan ({', '.join(cuentas)})"
+    if r.get("posterior") and out["estado"] == "Comisiona" and not out["motivo"]:
+        out["motivo"] = f"Nota de crédito posterior a {r['posterior']}: resta en el mes en que se emite"
     out["cuentas_txt"] = "; ".join(f"{c}: {v:,.2f}" for c, v in sorted((r.get("cuentas") or {}).items()))
     return out
 

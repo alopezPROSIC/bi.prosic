@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     COMMISSION_REPORTS_ENABLED: bool = False
     COMMISSION_REPORT_DAY: int = 5  # día del mes en que se envía el del mes anterior (a SUMMARY_HOUR)
     COMMISSION_REPORT_CC: str = ""  # copia a Finanzas (correos separados por coma)
+    # Clientes intercompañía (nombre o RFC, separados por coma) a los que se factura con un descuento por precios de
+    # transferencia (p. ej. ARRENDADORA PROSIC: precio al cliente final −5 % por línea). Su base de comisión es el
+    # precio al cliente: el neto de cada línea se divide entre (1 − descuento). Vacío = sin ajuste.
+    COMMISSION_GROSSUP_PARTNERS: str = "ARRENDADORA PROSIC"
     # Alertas del resumen
     ALERT_UTILIZATION_MIN_PCT: float = 35
     ALERT_AR_OVERDUE_MAX_PCT: float = 50
