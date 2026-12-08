@@ -73,7 +73,7 @@ def render_statement(k: ModuleKpis, month: str, odoo_id: int, settings: Settings
         r.get("sucursal_id") == me["sucursal_id"] if gerente else r.get("vendedor_id") == odoo_id)]
     td = "padding:5px 8px;border-bottom:1px solid #e5e7eb"
     tdr = td + ";text-align:right"
-    lines = [("Base cobrada" + (" de la sucursal" if gerente else ""), _money(me["base"])),
+    lines = [("Base comisionable" + (" de la sucursal" if gerente else ""), _money(me["base"])),
              ("Meta del mes", _money(me["meta"])), ("Cumplimiento", _pct(me["cumplimiento"])),
              ("% de comisión (tabulador)", _pct(me["pct_comision"])), ("Comisión bruta", _money(me["comision_bruta"]))]
     if me.get("factor") is not None:
@@ -103,7 +103,7 @@ def render_statement(k: ModuleKpis, month: str, odoo_id: int, settings: Settings
                          + "".join(f"<tr><td style=\"{td}\">{e(r['vendedor'])}</td><td style=\"{tdr}\">{_money(r['base'])}</td>"
                                    f"<td style=\"{tdr}\">{_money(r['meta'])}</td><td style=\"{tdr}\">{_pct(r['cumplimiento'])}</td>"
                                    f"<td style=\"{tdr}\">{_money(r['comision'])}</td></tr>" for r in team) + "</table>")
-    parts.append(f"<h3 style=\"margin:20px 0 6px\">Facturas cobradas al 100 % en el mes ({len(inv)})</h3>"
+    parts.append(f"<h3 style=\"margin:20px 0 6px\">Facturas que comisionan en el mes ({len(inv)})</h3>"
                  "<table style=\"border-collapse:collapse;width:100%;font-size:12px\"><tr>"
                  + "".join(f"<th style=\"{td};text-align:left\">{h}</th>" for h in
                            ("Factura", "Cliente", *(("Vendedor",) if gerente else ()), "Cobrada", "Base")) + "</tr>"
@@ -112,7 +112,8 @@ def render_statement(k: ModuleKpis, month: str, odoo_id: int, settings: Settings
                            + f"<td style=\"{td}\">{e(r['fecha_cobro'] or '')}</td><td style=\"{tdr}\">{_money(r['base_comisionable'])}</td></tr>"
                            for r in sorted(inv, key=lambda r: r["fecha_cobro"] or "")) + "</table>")
     dep = plan.depuracion
-    cuentas = ", ".join(p.cuentas if p and p.cuentas else dep.cuentas) or "las cuentas de comisión de Finanzas"
+    from .comisiones import cuentas_label
+    cuentas = cuentas_label(p.cuentas if p and p.cuentas else dep.cuentas)
     parts.append("<p style=\"color:#6b7280;font-size:12px;margin-top:18px\">Base = ingresos (sin IVA) de "
                  f"{e(cuentas)} de facturas cobradas al 100 % en el mes con dinero o anticipo, menos sus notas de "
                  f"crédito; no cuentan facturas con más de {dep.max_dias} días al cobro. Incluye los traspasos y ajustes "

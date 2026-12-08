@@ -23,7 +23,8 @@ from typing import Any
 
 from .. import odoo_mapping as M
 from ..schemas.kpis import Chart, ChartSeries, Column, KpiCard, Table
-from .commission_plan import calculate, depurar_pagado, get_plan_store, month_range, months_between
+from .commission_plan import (_is_credit_note_account, _match_account, base_for, calculate, depurar_pagado,
+                              get_plan_store, month_range, months_between)
 from .common import Ctx, ModuleUnavailable, card, m2o_id, m2o_label, num, periods
 
 Result = tuple[list[KpiCard], list[Chart], list[Table]]
@@ -347,14 +348,23 @@ async def _later_refunds(ctx: Ctx, accs: dict[str, Any], d0: str, d1: str, gross
 
 
 # --------------------------------------------------------------------- módulo
+# Revisión con Finanzas (César Nava, 7-dic-2026): «menos es más». El módulo muestra solo lo que comisiona: sin la
+# vista de facturas que no comisionan ni el cobrado de todas las cuentas de ingreso (Fase 01). El cálculo no cambia;
+# FULL_DETAIL = True vuelve a mostrar la Fase 01 completa y las facturas depuradas que no comisionan (pruebas).
+FULL_DETAIL = False
+F1_NOTES_HIDDEN = ("Cuentas de comisión (lista de Finanzas)", "Las facturas con anticipo aplicado")
+
+
 async def build(ctx: Ctx) -> Result:
     """Fase 01 (de Odoo, en caché hasta la actualización nocturna) + Fases 03/04 (plan local, siempre al día)."""
     f1 = await _phase01_cached(ctx)
-    cards = [KpiCard.model_validate(c) for c in f1["cards"]]
+    cards = [KpiCard.model_validate(c) for c in f1["cards"]] if FULL_DETAIL else []
     charts = [Chart.model_validate(c) for c in f1["charts"]]
-    tables = [Table.model_validate(t) for t in f1["tables"]]
+    tables = [Table.model_validate(t) for t in f1["tables"]] if FULL_DETAIL else []
     for n in f1["notes"]:
         ctx.note(n)
+    if not FULL_DETAIL:  # sin caché, la Fase 01 ya escribió sus notas en ctx
+        ctx.notes[:] = [n for n in ctx.notes if not n.startswith(F1_NOTES_HIDDEN)]
     c3, ch3, t3 = await calc_section(ctx, f1["calc_invoices"], f1["calc_months"])
     return c3 + cards, ch3 + charts, t3 + tables
 
@@ -364,7 +374,7 @@ async def _phase01_cached(ctx: Ctx) -> dict[str, Any]:
     from .registry import seconds_until_sync
 
     cache = getattr(ctx, "cache", None)
-    key = make_key("comis-f6", ctx.filters.model_dump(mode="json"),
+    key = make_key("comis-f7", ctx.filters.model_dump(mode="json"),
                    getattr(ctx.settings, "COMMISSION_GROSSUP_PARTNERS", ""))
     if cache is not None:
         hit = await cache.get_json(key)
@@ -477,8 +487,7 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
     uplift = sum(r.get("ajuste_cliente") or 0 for r in inc)
     if uplift:
         ctx.note(f"Facturas intercompañía (p. ej. ARRENDADORA PROSIC): se comisiona el precio al cliente final, sin el "
-                 f"descuento de precios de transferencia de cada línea (+${uplift:,.2f} en el periodo; columna «Ajuste a "
-                 "precio al cliente»).")
+                 f"descuento de precios de transferencia de cada línea (+${uplift:,.2f} en el periodo).")
     later = [r for r in inc if r.get("posterior")]
     if later:
         ctx.note(f"{len(later)} nota(s) de crédito emitida(s) en el periodo sobre facturas que ya comisionaron: restan "
@@ -629,7 +638,7 @@ async def calc_section(ctx: Ctx, invoices: list[dict[str, Any]], months: list[st
     cols = [Column(key="mes_label", label="Mes"), Column(key="vendedor", label="Vendedor", entity="vendedor"),
             Column(key="puesto", label="Puesto"), Column(key="sucursal", label="Sucursal"),
             Column(key="base_tipo", label="Comisiona sobre"), Column(key="facturas", label="Facturas", type="number"),
-            money("base", "Base cobrada"), money("meta", "Meta"), Column(key="cumplimiento", label="% cumplimiento", type="percent"),
+            money("base", "Base comisionable"), money("meta", "Meta"), Column(key="cumplimiento", label="% cumplimiento", type="percent"),
             Column(key="pct_comision", label="% comisión", type="percent"), money("comision_bruta", "Comisión bruta"),
             Column(key="ocupacion", label="% ocupación", type="percent"), Column(key="factor", label="Factor ocupación", type="number"),
             Column(key="ratio_cartera", label="Ratio cartera", type="number"),
@@ -642,14 +651,17 @@ async def calc_section(ctx: Ctx, invoices: list[dict[str, Any]], months: list[st
                     columns=cols, rows=sorted(public, key=lambda r: (r["mes"], -r["comision"])), ai_include=False)]
     dep = plan.depuracion
     ok = [r for r in clean if r["estado"] == "Comisiona"]
-    cards.append(card("base_depurada", "Base comisionable tras depuración", sum(r["base_comisionable"] for r in ok),
-                      hint=("Cuentas: " + ", ".join(dep.cuentas) if dep.cuentas else "Todas las cuentas de comisión")
-                      + f"; {len([x for x in dep.reglas if x.activo])} reglas activas"))
+    cards.append(card("base_depurada", "Base comisionable (" + cuentas_label(dep.cuentas) + ")",
+                      sum(r["base_comisionable"] for r in ok),
+                      hint="Subtotal sin IVA de las cuentas que comisionan, de facturas cobradas al 100 %, menos notas "
+                           f"de crédito; {len([x for x in dep.reglas if x.activo])} reglas activas"))
+    cards.append(card("facturas_comisionan", "Facturas que comisionan",
+                      len([r for r in ok if abs(r["base_comisionable"]) >= 0.005 and not r.get("posterior")]), unit="count"))
     effect: dict[str, dict[str, float]] = defaultdict(lambda: {"facturas": 0, "base": 0.0})
     for r in clean:
         for name in [x for x in (r.get("regla") or "").split("; ") if x] or ([f"Automática: {r['motivo']}"] if r["motivo"] else []):
             effect[name]["facturas"] += 1
-            effect[name]["base"] += r["base"] * r.get("_share", 1)
+            effect[name]["base"] += base_for(r, dep.cuentas, dep.notas_credito) if not FULL_DETAIL else r["base"] * r.get("_share", 1)
     # Base de comisión = SOLO el subtotal (sin IVA) de las cuentas que comisionan (p. ej. 401-001-001): sin seguros,
     # maniobras ni otros ingresos de la misma factura. Por quien comisiona tras traspasos y reglas.
     by_seller: dict[tuple[str, str], dict[str, float]] = defaultdict(lambda: {"facturas": 0, "base": 0.0})
@@ -678,13 +690,14 @@ async def calc_section(ctx: Ctx, invoices: list[dict[str, Any]], months: list[st
                     for (v, b), d in sorted(by_seller.items(), key=lambda kv: -kv[1]["base"])]),
         Table(key="efecto_reglas", title="Depuración: efecto de cada regla (mes calendario completo)",
               columns=[Column(key="regla", label="Regla o motivo"), Column(key="facturas", label="Facturas", type="number"),
-                       money("base", "Base cobrada afectada")],
+                       money("base", "Base cobrada afectada" if FULL_DETAIL else "Base comisionable afectada")],
               rows=[{"regla": k, "facturas": int(v["facturas"]), "base": round(v["base"], 2)}
                     for k, v in sorted(effect.items(), key=lambda kv: -kv[1]["base"])]),
-        Table(key="facturas_depuradas", title="Facturas depuradas (lo que realmente comisiona y a quién)",
-              ai_include=False, odoo_model="account.move", columns=DEPURADAS_COLS,
-              rows=[depurated_row(r, dep.cuentas, any(p.cuentas for p in plan.puestos))
-                    for r in sorted(clean, key=lambda r: (r["estado"], r["vendedor"] or "", r["fecha_cobro"] or ""))]),
+        Table(key="facturas_depuradas", title="Facturas que comisionan (a quién y con qué base)",
+              ai_include=False, odoo_model="account.move", columns=DEPURADAS_COLS if FULL_DETAIL else DEPURADAS_COLS_SHORT,
+              rows=[x for x in (depurated_row(r, dep.cuentas, any(p.cuentas for p in plan.puestos))
+                                for r in sorted(clean, key=lambda r: (r["estado"], r["vendedor"] or "", r["fecha_cobro"] or "")))
+                    if FULL_DETAIL or x["estado"] == "Comisiona"]),
     ]
     if not plan.vendedores:
         ctx.note("Comisiones: aún no hay vendedores en el plan. Configúralos en Administración → Comisiones "
@@ -727,6 +740,24 @@ DEPURADAS_COLS = [
     Column(key="estado", label="Estado"), Column(key="motivo", label="Motivo"), Column(key="regla", label="Reglas aplicadas"),
     Column(key="cuentas_txt", label="Desglose por cuenta"),
 ]
+# Vista corta: sin la base cobrada de todas las cuentas ni el estado (todas comisionan); el desglose es solo de rentas.
+DEPURADAS_COLS_SHORT = [c for c in DEPURADAS_COLS if c.key not in ("base", "estado")]
+for _c in DEPURADAS_COLS_SHORT:
+    if _c.key == "motivo":
+        DEPURADAS_COLS_SHORT[DEPURADAS_COLS_SHORT.index(_c)] = Column(key="motivo", label="Nota")
+    elif _c.key == "cuentas_txt":
+        DEPURADAS_COLS_SHORT[DEPURADAS_COLS_SHORT.index(_c)] = Column(key="cuentas_txt", label="Desglose por cuenta (lo que comisiona)")
+
+
+def cuentas_label(patterns: list[str]) -> str:
+    """«401-001-%» → «todas las rentas»; si no, los códigos tal cual."""
+    if not patterns:
+        return "todas las cuentas de comisión"
+    rentas = "401-001-%" in patterns
+    rest = [p for p in dict.fromkeys(patterns) if p != "401-001-%" and not (rentas and p.startswith("401-001-"))]
+    return ", ".join((["todas las rentas"] if rentas else []) + rest)
+
+
 INFO_OBS = ("Mes en curso", "Incluye ", "factura(s) traspasada(s) a otro")
 
 
@@ -750,7 +781,10 @@ def depurated_row(r: dict[str, Any], cuentas: list[str] | None = None, puestos_p
         out["motivo"] = f"Sin ingresos en las cuentas que comisionan ({', '.join(cuentas)})"
     if r.get("posterior") and out["estado"] == "Comisiona" and not out["motivo"]:
         out["motivo"] = f"Nota de crédito posterior a {r['posterior']}: resta en el mes en que se emite"
-    out["cuentas_txt"] = "; ".join(f"{c}: {v:,.2f}" for c, v in sorted((r.get("cuentas") or {}).items()))
+    shown = sorted((r.get("cuentas") or {}).items())
+    if cuentas and not FULL_DETAIL:  # solo lo que comisiona: las cuentas elegidas y sus notas de crédito
+        shown = [(c, v) for c, v in shown if _match_account(c, cuentas) or (_is_credit_note_account(c) and v)]
+    out["cuentas_txt"] = "; ".join(f"{c}: {v:,.2f}" for c, v in shown)
     return out
 
 

@@ -47,3 +47,11 @@ def _clean_store():
 
     get_plan_store("").clear()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _commission_full_detail(monkeypatch):
+    """Las pruebas de la Fase 01 revisan el detalle completo; test_comisiones_vista prueba la vista corta."""
+    from app.services import comisiones
+
+    monkeypatch.setattr(comisiones, "FULL_DETAIL", True)
