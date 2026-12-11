@@ -128,6 +128,10 @@ class FakeOdoo:
             text = v[1] if isinstance(v, (list, tuple)) and len(v) > 1 else ("" if v in (None, False) else v)
             hit = str(val).lower() in str(text).lower()
             return hit if op == "ilike" else not hit
+        if op == "=like":  # como SQL LIKE: % = cualquier texto
+            import re
+            pat = "^" + ".*".join(re.escape(x) for x in str(val).split("%")) + "$"
+            return bool(re.match(pat, "" if v in (None, False) else str(v)))
         if isinstance(v, (list, tuple)) and v and op not in ("in", "not in"):
             v = v[0]
         if isinstance(v, (list, tuple)) and v:

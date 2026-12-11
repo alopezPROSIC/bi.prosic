@@ -313,8 +313,20 @@ COMMISSION_CREDIT_NOTE_ACCOUNTS = [
 ]
 # Una nota de crédito con línea en esta cuenta es una APLICACIÓN DE ANTICIPO (cuenta como cobro).
 CUSTOMER_ADVANCE_ACCOUNTS = ["200-206-%"]
-# Ingresos por sucursal (Ventas, formato de Contabilidad): conceptos que se reportan en un renglón propio en lugar
-# de la sucursal de la línea. El primer patrón que coincide gana.
+# Ingresos por sucursal (Ventas, formato de Contabilidad): crédito − débito de TODAS las cuentas de ingreso (4xx) en
+# el libro mayor, de cualquier diario (facturas, notas de crédito y pólizas de «Operaciones varias»), por la sucursal
+# del apunte. Nov-2026: $20,448,505.83, igual al reporte de Contabilidad.
+INCOME_ACCOUNT_PREFIX = "4"
+INCOME_LEDGER = ModelMap(
+    model="account.move.line",
+    date_field="date",
+    branch_field="branch_office_id",
+    warehouse_field=None,
+    fields={"balance": "balance", "account": "account_id"},
+    base_domain=[("parent_state", "=", "posted"), ("account_id.code", "=like", f"{INCOME_ACCOUNT_PREFIX}%")],
+)
+IVA_RATE = 0.16  # «Total con IVA» del reporte de ingresos (como el de Contabilidad)
+# Conceptos que se reportan en un renglón propio en lugar de la sucursal del apunte. El primer patrón que coincide gana.
 INCOME_BRANCH_ROWS = [
     ("401-003-%", "90 Centro de Soporte al Producto (SAP)"),  # refacciones, diagnósticos, servicio técnico…
     ("401-001-005", "91 Equipo Sanitarios y Eventos"),

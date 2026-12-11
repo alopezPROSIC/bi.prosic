@@ -246,22 +246,30 @@ def test_previous_period_comparison():
 
 
 def test_ventas_income_by_branch_and_day():
-    """Ingresos por sucursal (formato de Contabilidad): sin anticipos, refacciones en su renglón, totales al pie."""
+    """Ingresos por sucursal (formato de Contabilidad): crédito − débito de las cuentas 4xx de cualquier diario
+    (incluye pólizas de «Operaciones varias»), sin anticipos; refacciones en su renglón; totales al pie."""
     data = base_data()
     lines = data["account.move.line"]
     for line in lines:
         line["branch_office_id"] = [1, "01 Monterrey"]
-    lines.append({"id": 24, "move_id": [2, "F2"], "account_id": [37, "401-003-001 Ingresos - Refacciones"],
-                  "balance": -100, "price_total": 116, "date": lines[1]["date"], "parent_state": "posted",
-                  "exclude_from_invoice_tab": False, "company_id": [1, "PROSIC"], "branch_office_id": [1, "01 Monterrey"]})
+        b = line["balance"]
+        line["debit"], line["credit"] = (b, 0.0) if b > 0 else (0.0, -b)
+    data["account.account"].append({"id": 37, "code": "401-003-001", "name": "Ingresos - Refacciones"})
+    common = {"parent_state": "posted", "exclude_from_invoice_tab": False, "company_id": [1, "PROSIC"],
+              "branch_office_id": [1, "01 Monterrey"], "date": lines[1]["date"]}
+    lines.append({**common, "id": 24, "move_id": [2, "F2"], "account_id": [37, "401-003-001 Ingresos - Refacciones"],
+                  "balance": -100, "debit": 0.0, "credit": 100.0})
+    # póliza de diario que cancela ingreso de renta: también cuenta (débito a la 401)
+    lines.append({**common, "id": 25, "move_id": [9, "DIARIO/1"], "account_id": [32, "401-001-001 Renta"],
+                  "balance": 400, "debit": 400.0, "credit": 0.0})
     t = next(t for t in run("ventas", data).tables if t.key == "ingresos_sucursal")
     assert t.section == "Ingresos por sucursal"
     rows = {r["sucursal"]: r for r in t.rows}
-    assert rows["01 Monterrey"]["total"] == 2800  # renta 2700 + seguro 300 − NC 200 (sin el anticipo de 500)
+    assert rows["01 Monterrey"]["total"] == 2400  # renta 2700 + seguro 300 − NC 200 − póliza 400 (sin anticipo)
     assert rows["90 Centro de Soporte al Producto (SAP)"]["total"] == 100
     total, iva, acc, avg = t.footer
-    assert total["total"] == 2900 and total["pct"] == 100
-    assert iva["total"] == 3132 + 348 + 116 - 232
+    assert total["total"] == 2500 and total["pct"] == 100
+    assert iva["total"] == 2900  # × 1.16
     days = [c.key for c in t.columns if c.key.startswith("p_")]
-    assert len(days) == 2 and acc[days[-1]] == 2900 and avg[days[-1]] == 1450
+    assert len(days) == 2 and acc[days[-1]] == 2500 and avg[days[-1]] == 1250
     assert next(c for c in t.columns if c.key == "pct").heat

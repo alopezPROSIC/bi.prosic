@@ -317,31 +317,24 @@ def _income_row(account: str, branch: Any) -> str:
 
 
 async def income_by_branch(ctx: Ctx, period: tuple[date, date]) -> Table:
-    """Ingresos (facturado neto sin IVA y sin anticipos) por sucursal y día con facturación, como el reporte diario
-    de Contabilidad: total del periodo, % de participación, total con IVA, acumulado y promedio diario.
-    Periodos de más de 62 días: por mes."""
+    """Ingresos por sucursal y día con movimiento, como el reporte diario de Contabilidad: crédito − débito de todas
+    las cuentas 4xx en el libro mayor (facturas, notas de crédito y pólizas de diario), total del periodo,
+    % de participación, total con IVA, acumulado y promedio diario. Periodos de más de 62 días: por mes."""
     from collections import defaultdict
 
     from ..schemas.kpis import Column
 
-    il = M.INVOICE_LINE
+    led = M.INCOME_LEDGER
     gran = "day" if (period[1] - period[0]).days < 62 else "month"
     gb = f"date:{gran}"
-    dom = await build_domain(ctx, il, "Ingresos por sucursal", period=period, extra=[*NO_ADVANCES, *seller_line(ctx)])
-    net, inv_t, ref_t = await asyncio.gather(
-        ctx.odoo.read_group(il.model, dom, ["balance:sum"], ["branch_office_id", "account_id", gb]),
-        *(ctx.odoo.read_group(il.model, dom + [("move_id.move_type", "=", t)], ["price_total:sum"], [gb])
-          for t in ("out_invoice", "out_refund")))
+    dom = await build_domain(ctx, led, "Ingresos por sucursal", period=period)
+    net = await ctx.odoo.read_group(led.model, dom, ["debit:sum", "credit:sum"], ["branch_office_id", "account_id", gb])
     cells: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for g in net:
         k = group_date_key(g, gb)
-        if k:
-            cells[_income_row(m2o_label(g.get("account_id")), g.get("branch_office_id"))][k] -= num(g.get("balance"))
-    with_iva: dict[str, float] = defaultdict(float)
-    for groups, sign in ((inv_t, 1), (ref_t, -1)):
-        for g in groups:
-            if k := group_date_key(g, gb):
-                with_iva[k] += sign * num(g.get("price_total"))
+        if k:  # crédito − débito
+            cells[_income_row(m2o_label(g.get("account_id")), g.get("branch_office_id"))][k] += (
+                num(g.get("credit")) - num(g.get("debit")))
     day_tot: dict[str, float] = defaultdict(float)
     for r in cells.values():
         for k, v in r.items():
@@ -371,18 +364,19 @@ async def income_by_branch(ctx: Ctx, period: tuple[date, date]) -> Table:
         n += 1
         footer_acc[col[k]] = round(acc, 2)
         footer_avg[col[k]] = round(acc / n, 2)
-    iva_tot = sum(with_iva[k] for k in keys)
+    iva = 1 + M.IVA_RATE
     unit = "día" if gran == "day" else "mes"
     footer = [
         {"sucursal": "Total Prosic (sin IVA)", **{col[k]: round(day_tot[k], 2) for k in keys}, "total": round(total, 2),
          "pct": 100.0 if total else None},
-        {"sucursal": "Total Prosic con IVA", **{col[k]: round(with_iva[k], 2) for k in keys}, "total": round(iva_tot, 2)},
+        {"sucursal": f"Total Prosic con IVA ({M.IVA_RATE * 100:g} %)", **{col[k]: round(day_tot[k] * iva, 2) for k in keys},
+         "total": round(total * iva, 2)},
         {"sucursal": "Ingreso acumulado (sin IVA)", **footer_acc, "total": round(total, 2)},
-        {"sucursal": f"Promedio de ingreso por {unit} con facturación", **footer_avg,
+        {"sucursal": f"Promedio de ingreso por {unit} con movimiento", **footer_avg,
          "total": round(total / len(keys), 2) if keys else None},
     ]
-    title = (f"Ingresos por sucursal y {unit} (sin IVA, sin anticipos) · {len(keys)} "
-             f"{'días' if gran == 'day' else 'meses'} con facturación")
+    title = (f"Ingresos por sucursal y {unit} (cuentas {M.INCOME_ACCOUNT_PREFIX}xx: crédito − débito, sin IVA) · "
+             f"{len(keys)} {'días' if gran == 'day' else 'meses'} con movimiento")
     return Table(key="ingresos_sucursal", title=title, columns=columns, rows=rows, footer=footer,
                  section="Ingresos por sucursal")
 
