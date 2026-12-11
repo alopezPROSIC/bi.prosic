@@ -52,6 +52,8 @@ export interface Chart {
   entity: Entity | null;
   /** Drill-down: clic en una barra aplica este filtro global con el "_id" de la fila. */
   drill?: "warehouse_id" | "branch_id" | "vendedor" | null;
+  /** Apartado (pestaña); null = «Gráficas». */
+  section?: string | null;
   /** Eje con orden propio (meses, días, rangos): no se reordena. Las demás se muestran de menor a mayor. */
   ordered?: boolean;
 }
@@ -63,6 +65,8 @@ export interface Column {
   label: string;
   type: ColumnType;
   entity: Entity | null;
+  /** Fondo con intensidad proporcional al valor. */
+  heat?: boolean;
 }
 
 export interface Table {
@@ -73,6 +77,10 @@ export interface Table {
   ai_include: boolean;
   /** Si existe, las filas con "_id" enlazan al registro en Odoo. */
   odoo_model?: string | null;
+  /** Apartado (pestaña); null = «Tablas». */
+  section?: string | null;
+  /** Renglones de totales fijos al pie. */
+  footer?: Record<string, string | number | null>[];
 }
 
 export interface ModuleKpis {
@@ -401,14 +409,32 @@ export interface DataQuery {
   columnas: { campo: string; etiqueta: string }[];
   filtros: { campo: string; op: DataOp; valor: string | number | boolean | null }[];
   periodo: { campo: string; preset: DataPreset; desde?: string | null; hasta?: string | null };
-  agrupar: { campos: string[]; sumar: string[] };
+  /** pivote: el último campo de agrupación se vuelve columnas (tabla dinámica). */
+  agrupar: { campos: string[]; sumar: string[]; pivote?: boolean };
   orden: string;
   compartida: boolean;
+  /** Módulo donde se muestra en «Mis tablas» (null = solo en Datos de Odoo). */
+  modulo?: ModuleName | null;
   // solo lectura (del servidor)
   propietario?: string;
   actualizada?: string;
   actualizada_por?: string;
   editable?: boolean;
+}
+
+/** Tabla propia fijada en un módulo, ya ejecutada con el periodo del filtro. */
+export interface PinnedTable {
+  id: string;
+  nombre: string;
+  descripcion: string;
+  propietario: string;
+  columnas?: DataResult["columnas"];
+  filas?: DataResult["filas"];
+  totales?: DataResult["totales"];
+  agrupado?: boolean;
+  truncado?: boolean;
+  periodo?: DataResult["periodo"];
+  error?: string;
 }
 
 export interface DataSource {
@@ -434,7 +460,7 @@ export interface DataField {
 }
 
 export interface DataResult {
-  columnas: { key: string; label: string; type: "text" | "money" | "number" | "date" | "datetime" }[];
+  columnas: { key: string; label: string; type: "text" | "money" | "number" | "date" | "datetime" | "percent" }[];
   filas: Record<string, string | number | null>[];
   total: number;
   totales: Record<string, number>;

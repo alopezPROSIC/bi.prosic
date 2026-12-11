@@ -22,6 +22,7 @@ from .common import (
     build_domain,
     card,
     ensure_model,
+    group_date_key,
     group_month_key,
     m2o_id,
     m2o_label,
@@ -196,7 +197,7 @@ async def build(ctx: Ctx) -> Result:
     (
         (sales_cur, _), sales_prev, orders_cur, orders_prev, monthly_cur, monthly_prev,
         top_clients, by_seller, by_categ, by_product,
-        inv_cur, inv_prev, cn_cur, cn_prev, col_cur, col_prev, inv_month, col_month, ar, inv_dso, concepts,
+        inv_cur, inv_prev, cn_cur, cn_prev, col_cur, col_prev, inv_month, col_month, ar, inv_dso, concepts, by_branch,
     ) = await asyncio.gather(
         sales_total(cur),
         maybe(sales_total, prev),
@@ -221,6 +222,7 @@ async def build(ctx: Ctx) -> Result:
                                               "cliente", "Cuentas por cobrar", "cxc", extra=seller_move(ctx))),
         safe(ctx, "DSO", invoiced_with_tax(dso_window)),
         safe(ctx, "Facturado por concepto", by_concept(ctx, cur)),
+        nothing() if seller else safe(ctx, "Ingresos por sucursal", income_by_branch(ctx, cur)),
     )
     sales_prev_v = sales_prev[0] if sales_prev else None
     ticket = (sales_cur / orders_cur) if orders_cur else None
@@ -289,13 +291,100 @@ async def build(ctx: Ctx) -> Result:
                               higher_is_better=False,
                               hint=f"CxC / facturado con IVA de los últimos {DSO_DAYS} días × {DSO_DAYS}"))
         charts.append(chart)
+        table.section = "Cartera"
         tables.append(table)
+    if by_branch is not None:
+        tables.insert(0, by_branch)
     if with_tax(ctx):
         ctx.note("Importes con IVA: pedidos y facturado usan el total de cada línea con impuestos; cobrado y cartera "
                  "siempre son con IVA (dinero real).")
     else:
         ctx.note("Importes sin IVA (después de descuentos). Cobrado y cartera se muestran con IVA porque son dinero real.")
     return cards, charts, tables
+
+
+# ------------------------------------------------------------------ ingresos por sucursal
+MES_CORTO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def _income_row(account: str, branch: Any) -> str:
+    from fnmatch import fnmatch
+    code = account.split(" ", 1)[0]
+    for pat, name in M.INCOME_BRANCH_ROWS:
+        if fnmatch(code, pat.replace("%", "*")):
+            return name
+    return m2o_label(branch)
+
+
+async def income_by_branch(ctx: Ctx, period: tuple[date, date]) -> Table:
+    """Ingresos (facturado neto sin IVA y sin anticipos) por sucursal y día con facturación, como el reporte diario
+    de Contabilidad: total del periodo, % de participación, total con IVA, acumulado y promedio diario.
+    Periodos de más de 62 días: por mes."""
+    from collections import defaultdict
+
+    from ..schemas.kpis import Column
+
+    il = M.INVOICE_LINE
+    gran = "day" if (period[1] - period[0]).days < 62 else "month"
+    gb = f"date:{gran}"
+    dom = await build_domain(ctx, il, "Ingresos por sucursal", period=period, extra=[*NO_ADVANCES, *seller_line(ctx)])
+    net, inv_t, ref_t = await asyncio.gather(
+        ctx.odoo.read_group(il.model, dom, ["balance:sum"], ["branch_office_id", "account_id", gb]),
+        *(ctx.odoo.read_group(il.model, dom + [("move_id.move_type", "=", t)], ["price_total:sum"], [gb])
+          for t in ("out_invoice", "out_refund")))
+    cells: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for g in net:
+        k = group_date_key(g, gb)
+        if k:
+            cells[_income_row(m2o_label(g.get("account_id")), g.get("branch_office_id"))][k] -= num(g.get("balance"))
+    with_iva: dict[str, float] = defaultdict(float)
+    for groups, sign in ((inv_t, 1), (ref_t, -1)):
+        for g in groups:
+            if k := group_date_key(g, gb):
+                with_iva[k] += sign * num(g.get("price_total"))
+    day_tot: dict[str, float] = defaultdict(float)
+    for r in cells.values():
+        for k, v in r.items():
+            day_tot[k] += v
+    keys = sorted(k for k, v in day_tot.items() if abs(v) >= 0.005)  # solo días (o meses) con facturación
+    total = sum(day_tot[k] for k in keys)
+
+    def label(k: str) -> str:
+        y, m, d = k.split("-")
+        return f"{int(d)}-{MES_CORTO[int(m) - 1]}" if gran == "day" else f"{MES_CORTO[int(m) - 1]} {y}"
+
+    col = {k: "p_" + k.replace("-", "") for k in keys}
+    columns = [Column(key="sucursal", label="Ingresos por sucursal"),
+               *(Column(key=col[k], label=label(k), type="money") for k in keys),
+               Column(key="total", label="Total del periodo", type="money"),
+               Column(key="pct", label="% participación", type="percent", heat=True)]
+    rows = []
+    for name in sorted(cells):
+        t = sum(cells[name].get(k, 0.0) for k in keys)
+        if abs(t) < 0.005 and not any(abs(cells[name].get(k, 0.0)) >= 0.005 for k in keys):
+            continue
+        rows.append({"sucursal": name, **{col[k]: round(cells[name].get(k, 0.0), 2) or None for k in keys},
+                     "total": round(t, 2), "pct": round(t / total * 100, 1) if total else None})
+    acc, n, footer_acc, footer_avg = 0.0, 0, {}, {}
+    for k in keys:
+        acc += day_tot[k]
+        n += 1
+        footer_acc[col[k]] = round(acc, 2)
+        footer_avg[col[k]] = round(acc / n, 2)
+    iva_tot = sum(with_iva[k] for k in keys)
+    unit = "día" if gran == "day" else "mes"
+    footer = [
+        {"sucursal": "Total Prosic (sin IVA)", **{col[k]: round(day_tot[k], 2) for k in keys}, "total": round(total, 2),
+         "pct": 100.0 if total else None},
+        {"sucursal": "Total Prosic con IVA", **{col[k]: round(with_iva[k], 2) for k in keys}, "total": round(iva_tot, 2)},
+        {"sucursal": "Ingreso acumulado (sin IVA)", **footer_acc, "total": round(total, 2)},
+        {"sucursal": f"Promedio de ingreso por {unit} con facturación", **footer_avg,
+         "total": round(total / len(keys), 2) if keys else None},
+    ]
+    title = (f"Ingresos por sucursal y {unit} (sin IVA, sin anticipos) · {len(keys)} "
+             f"{'días' if gran == 'day' else 'meses'} con facturación")
+    return Table(key="ingresos_sucursal", title=title, columns=columns, rows=rows, footer=footer,
+                 section="Ingresos por sucursal")
 
 
 # ------------------------------------------------------------------ ranking de vendedores

@@ -5,6 +5,7 @@ import { AiPanel } from "../components/AiPanel";
 import { FleetRecords } from "../components/FleetRecords";
 import { IconPrint, IconRefresh } from "../components/Icons";
 import { CommissionPanel } from "../components/CommissionPanel";
+import { PinnedTables, usePinnedTables } from "../components/PinnedTables";
 import { OccupancyCompact } from "../components/OccupancyGauge";
 import { ModuleView } from "../components/ModuleView";
 import { CardsSkeleton, ChartSkeleton, ErrorState } from "../components/States";
@@ -45,6 +46,7 @@ export function ModulePage({ module }: { module: ModuleName }) {
   const { user } = useAuth();
   const qc = useQueryClient();
   const [refreshing, setRefreshing] = useState(false);
+  const pinned = usePinnedTables(module).data?.tablas ?? [];
 
   const forceRefresh = async () => {
     setRefreshing(true);
@@ -98,14 +100,14 @@ export function ModulePage({ module }: { module: ModuleName }) {
                 <OccupancyCompact />
               </div>
             )}
-            {module === "comisiones" && data.available && (
-              <div className="mb-6">
-                <CommissionPanel />
-                <h2 className="mt-6 text-sm font-semibold text-ink-2">Indicadores y detalle del módulo</h2>
-              </div>
-            )}
-            <ModuleView data={data} />
-            {module === "historico" && data.available && <div className="mt-4"><FleetRecords /></div>}
+            <ModuleView
+              data={data}
+              extras={[
+                ...(module === "comisiones" ? [{ name: "Panel", node: <CommissionPanel key="panel" />, position: "start" as const }] : []),
+                ...(module === "historico" ? [{ name: "Récords de flota", node: <FleetRecords key="records" /> }] : []),
+                ...(pinned.length ? [{ name: "Mis tablas", node: <PinnedTables key="pinned" tables={pinned} /> }] : []),
+              ]}
+            />
           </div>
         ) : null}
       </div>

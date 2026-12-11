@@ -217,3 +217,41 @@ def test_sync_panel_chooses_nightly_modules(odoo, monkeypatch):
             assert c.put("/api/datos/sincronizacion", json={"modulos": ["x"]}, headers=admin).status_code == 400
     finally:
         app.dependency_overrides.pop(get_odoo, None)
+
+
+def test_pivot_table(odoo):
+    """Tabla dinámica: el último campo de agrupación se vuelve columnas, con total y % por renglón."""
+    piv = q(agrupar={"campos": ["commercial_partner_id", "branch_office_id"], "sumar": ["amount_total_signed"],
+                     "pivote": True})
+    out = run(odoo, piv, preview=False)
+    labels = [c["label"] for c in out["columnas"]]
+    assert labels[1:] == ["Sucursal Norte", "Sucursal Sur", "Total", "% del total"]
+    acme, beta = out["filas"]
+    assert acme == {"g0": "Acme SA", "c0": 1000.0, "c1": 500.0, "total": 1500.0, "pct": 88.2}
+    assert beta["c0"] == 200.0 and beta.get("c1") is None and beta["total"] == 200.0
+    assert out["totales"] == {"c0": 1200.0, "c1": 500.0, "total": 1700.0, "pct": 100.0}
+    with pytest.raises(ValueError, match="al menos dos campos"):
+        dx.validate(q(agrupar={"campos": ["commercial_partner_id"], "pivote": True}), {
+            "commercial_partner_id": {"type": "many2one", "store": True}, "name": {"type": "char", "store": True},
+            "amount_total_signed": {"type": "monetary", "store": True}})
+
+
+def test_pinned_tables_show_in_module(odoo):
+    try:
+        with _client(odoo) as c:
+            admin = _h(c, "admin", "admin123")
+            pinned = q(nombre="Por cliente", modulo="ventas",
+                       agrupar={"campos": ["commercial_partner_id"], "sumar": ["amount_total_signed"]})
+            assert c.put("/api/datos/consultas", json=pinned.model_dump(mode="json"), headers=admin).status_code == 200
+            assert c.put("/api/datos/consultas", json=q(nombre="Sin fijar").model_dump(mode="json"),
+                         headers=admin).status_code == 200
+            r = c.get("/api/datos/modulo/ventas", params={"date_from": "2026-11-01", "date_to": "2026-11-30"},
+                      headers=admin).json()["tablas"]
+            assert [t["nombre"] for t in r] == ["Por cliente"]
+            assert r[0]["periodo"] == {"desde": "2026-11-01", "hasta": "2026-11-30"}  # sigue el filtro del módulo
+            assert r[0]["totales"]["amount_total_signed"] == 1700.0
+            assert c.get("/api/datos/modulo/rentas", headers=admin).json()["tablas"] == []
+            bad = {**q().model_dump(mode="json"), "modulo": "nada"}
+            assert c.put("/api/datos/consultas", json=bad, headers=admin).status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_odoo, None)

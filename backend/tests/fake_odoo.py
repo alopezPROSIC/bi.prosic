@@ -73,6 +73,8 @@ class FakeOdoo:
             g: dict[str, Any] = {"__count": len(members), "__domain": []}
             for gb, k in zip(gbs, key):
                 g[gb] = list(k) if isinstance(k, tuple) else k
+                if gb.endswith(":day") and k:  # como Odoo: etiqueta + rango ISO del grupo
+                    g.setdefault("__range", {})[gb.split(":")[0]] = {"from": k}
             for spec in fields:
                 if spec == "__count":
                     continue
@@ -96,10 +98,12 @@ class FakeOdoo:
 
     def _gkey(self, r: dict[str, Any], gb: str) -> Any:
         if ":" in gb:
-            name, _ = gb.split(":")
+            name, gran = gb.split(":")
             v = r.get(name)
             if not v:
                 return False
+            if gran == "day":
+                return str(v)[:10]
             y, m = int(str(v)[:4]), int(str(v)[5:7])
             return f"{EN_MONTHS[m - 1]} {y}"
         v = r.get(gb, False)

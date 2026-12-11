@@ -20,6 +20,7 @@ import type {
   DataQuery,
   DataResult,
   DataSource,
+  PinnedTable,
   DataField,
   Permission,
   SyncView,
@@ -200,6 +201,11 @@ export const api = {
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
+    /** Tablas propias fijadas en un módulo, con el periodo de su filtro. */
+    pinned: (module: ModuleName, f: KpiFilters) =>
+      json<{ tablas: PinnedTable[] }>(
+        `/api/datos/modulo/${module}?date_from=${encodeURIComponent(f.date_from)}&date_to=${encodeURIComponent(f.date_to)}`,
+      ),
     sync: () => json<SyncView>("/api/datos/sincronizacion"),
     saveSync: (modulos: string[]) => json<SyncView>("/api/datos/sincronizacion", put({ modulos })),
     syncNow: (module: string) => json<SyncView>(`/api/datos/sincronizacion/${module}`, { method: "POST" }),

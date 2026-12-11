@@ -186,6 +186,9 @@ class Periodo(BaseModel):
 class Agrupar(BaseModel):
     campos: list[str] = Field(default_factory=list, max_length=3)  # «campo» o «campo:month» para fechas
     sumar: list[str] = Field(default_factory=list, max_length=12)
+    # Tabla dinámica: el ÚLTIMO campo de agrupación pasa a columnas (p. ej. sucursal × día) con la primera suma
+    # (o el número de registros) como valor, más el total y el % del total por renglón.
+    pivote: bool = False
 
     @field_validator("campos")
     @classmethod
@@ -215,6 +218,20 @@ class Consulta(BaseModel):
     agrupar: Agrupar = Field(default_factory=Agrupar)
     orden: str = Field("", max_length=80)
     compartida: bool = True
+    # Mostrar la tabla en un apartado «Mis tablas» de ese módulo (sigue el filtro de fechas del módulo).
+    modulo: str | None = None
+
+    @field_validator("modulo")
+    @classmethod
+    def _mod(cls, v: str | None) -> str | None:
+        from typing import get_args
+
+        from ..schemas.kpis import ModuleName
+        if v in (None, ""):
+            return None
+        if v not in get_args(ModuleName):
+            raise ValueError(f"Módulo desconocido: {v}")
+        return v
 
     @field_validator("fuente")
     @classmethod
@@ -278,6 +295,8 @@ def validate(q: Consulta, meta: dict[str, dict[str, Any]]) -> None:
             raise ValueError(f"Agrupar: «{_label(meta, name)}» no se puede agrupar en Odoo; úsalo como columna o regla")
         if f["type"] in ("date", "datetime") and not gran:
             raise ValueError(f"Agrupar por «{_label(meta, name)}»: elige día, semana, mes, trimestre o año")
+    if q.agrupar.pivote and len(q.agrupar.campos) < 2:
+        raise ValueError("Tabla dinámica: agrupa por al menos dos campos (el último se vuelve columnas)")
     for s in q.agrupar.sumar:
         need(s, "Sumar", NUMERIC)
         if s not in stored:
@@ -515,6 +534,8 @@ async def _execute(odoo: OdooClient, settings: Settings, q: Consulta, src: Sourc
         totals = {s: round(sum(r[s] for r in rows), 2) for s in sums}
         totals["__count"] = sum(r["__count"] for r in rows)
         total = totals["__count"]
+        if q.agrupar.pivote and len(q.agrupar.campos) >= 2:
+            cols, rows, totals = pivot(cols, rows, len(q.agrupar.campos), sums[0] if sums else "__count")
         shown = rows[:PREVIEW_ROWS] if preview else rows
         truncated = len(groups) > MAX_GROUPS
     else:
@@ -539,6 +560,40 @@ async def _execute(odoo: OdooClient, settings: Settings, q: Consulta, src: Sourc
     }
 
 
+MAX_PIVOT_COLUMNS = 62
+
+
+def pivot(cols: list[dict[str, Any]], rows: list[dict[str, Any]], n_groups: int, measure: str
+          ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Tabla dinámica: renglones = los primeros n−1 campos de agrupación; columnas = valores del último; valor =
+    ``measure``. Agrega «Total» y «% del total»; los totales por columna van en el pie."""
+    last = f"g{n_groups - 1}"
+    row_keys = [f"g{i}" for i in range(n_groups - 1)]
+    values = sorted({r[last] for r in rows}, key=lambda v: (v is None, str(v)))
+    if len(values) > MAX_PIVOT_COLUMNS:
+        raise ValueError(f"La tabla dinámica tendría {len(values)} columnas (máximo {MAX_PIVOT_COLUMNS}): usa una "
+                         "agrupación más gruesa (p. ej. semana o mes) o acota el periodo.")
+    vtype = next((c["type"] for c in cols if c["key"] == measure), "number")
+    vkey = {v: f"c{i}" for i, v in enumerate(values)}
+    out: dict[tuple, dict[str, Any]] = {}
+    for r in rows:
+        k = tuple(r[x] for x in row_keys)
+        o = out.setdefault(k, {**{x: r[x] for x in row_keys}, "total": 0.0})
+        o[vkey[r[last]]] = round((o.get(vkey[r[last]]) or 0) + (r.get(measure) or 0), 2)
+        o["total"] += r.get(measure) or 0
+    grand = sum(o["total"] for o in out.values())
+    new_rows = sorted(out.values(), key=lambda o: -o["total"])
+    for o in new_rows:
+        o["total"] = round(o["total"], 2)
+        o["pct"] = round(o["total"] / grand * 100, 1) if grand else None
+    new_cols = [c for c in cols if c["key"] in row_keys]
+    new_cols += [{"key": vkey[v], "label": str(v) if v is not None else "Sin valor", "type": vtype} for v in values]
+    new_cols += [{"key": "total", "label": "Total", "type": vtype}, {"key": "pct", "label": "% del total", "type": "percent"}]
+    totals = {vkey[v]: round(sum(o.get(vkey[v]) or 0 for o in new_rows), 2) for v in values}
+    totals.update(total=round(grand, 2), pct=100.0 if grand else None)
+    return new_cols, new_rows, totals
+
+
 def describe(q: Consulta, meta: dict[str, dict[str, Any]], rng: tuple[date, date] | None) -> list[tuple[str, str]]:
     """Parámetros de la consulta en palabras (hoja «Parámetros» del Excel)."""
     src = SOURCES[q.fuente]
@@ -556,6 +611,8 @@ def describe(q: Consulta, meta: dict[str, dict[str, Any]], rng: tuple[date, date
         out.append(("Filtro", f"{_label(meta, f.campo)} {OP_LABEL[f.op]}{val}"))
     if q.grouped:
         out.append(("Agrupado por", ", ".join(_label(meta, g.split(":")[0]) for g in q.agrupar.campos)))
+        if q.agrupar.pivote:
+            out.append(("Tabla dinámica", f"«{_label(meta, q.agrupar.campos[-1].split(':')[0])}» como columnas"))
         if q.agrupar.sumar:
             out.append(("Sumas", ", ".join(_label(meta, s) for s in q.agrupar.sumar)))
     out.append(("Filtro base de la fuente", src.description))
@@ -595,7 +652,8 @@ def build_xlsx(q: Consulta, result: dict[str, Any], params: list[tuple[str, str]
                     pass
             row.append(v)
         ws.append(row)
-    fmt = {"money": "#,##0.00", "number": "#,##0.##", "date": "dd/mm/yyyy", "datetime": "dd/mm/yyyy hh:mm"}
+    fmt = {"money": "#,##0.00", "number": "#,##0.##", "date": "dd/mm/yyyy", "datetime": "dd/mm/yyyy hh:mm",
+           "percent": "0.0\" %\""}
     n = len(result["filas"])
     for i, c in enumerate(cols, start=1):
         col = get_column_letter(i)

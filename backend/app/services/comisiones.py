@@ -374,7 +374,7 @@ async def _phase01_cached(ctx: Ctx) -> dict[str, Any]:
     from .registry import seconds_until_sync
 
     cache = getattr(ctx, "cache", None)
-    key = make_key("comis-f7", ctx.filters.model_dump(mode="json"),
+    key = make_key("comis-f8", ctx.filters.model_dump(mode="json"),
                    getattr(ctx.settings, "COMMISSION_GROSSUP_PARTNERS", ""))
     if cache is not None:
         hit = await cache.get_json(key)

@@ -89,6 +89,21 @@ async def get_module_kpis(odoo: OdooClient, cache: Cache, settings: Settings, mo
             _inflight.pop(key, None)
 
 
+# Apartados (pestañas) de cada módulo por clave de tabla; las que no estén aquí van a «Tablas» (o el apartado que
+# fije su propio servicio) y las gráficas a «Gráficas».
+SECTIONS: dict[str, dict[str, str]] = {
+    "comisiones": {"calculo_comisiones": "Cálculo", "base_vendedor_sucursal": "Cálculo",
+                   "facturas_depuradas": "Facturas que comisionan", "efecto_reglas": "Reglas",
+                   "base_cuenta": "Fase 01 (detalle)", "facturas_comisionan": "Fase 01 (detalle)",
+                   "facturas_excluidas": "Fase 01 (detalle)", "detalle_facturacion": "Fase 01 (detalle)"},
+    "flota": {"composicion": "Balance", "traslados": "Traslados", "taller_rescate": "Traslados", "balance": "Balance",
+              "todas_unidades": "Unidades",
+              "calidad_almacen": "Calidad de datos", "calidad_detalle": "Calidad de datos"},
+    "rentas": {"mantenimiento_detalle": "Equipos por atender", "ociosos_detalle": "Equipos por atender",
+               "rentas_por_vencer": "Equipos por atender"},
+}
+
+
 async def _compute_module_kpis(odoo: OdooClient, cache: Cache, settings: Settings, module: ModuleName,
                                filters: KpiFilters, key: str, ttl: int | None) -> ModuleKpis:
     ctx = Ctx(odoo=odoo, filters=filters, tz=settings.ODOO_TZ, history=get_history(settings.HISTORY_DB_PATH),
@@ -102,6 +117,8 @@ async def _compute_module_kpis(odoo: OdooClient, cache: Cache, settings: Setting
     )
     try:
         cards, charts, tables = await BUILDERS[module](ctx)
+        for t in tables:
+            t.section = t.section or SECTIONS.get(module, {}).get(t.key)
         result.cards, result.charts, result.tables = cards, charts, tables
     except (ModuleUnavailable, ScopeRestricted) as exc:
         result.available, result.reason = False, str(exc)

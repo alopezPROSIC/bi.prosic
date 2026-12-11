@@ -104,6 +104,8 @@ class Chart(BaseModel):
     # Eje X con orden propio (meses, días, rangos de antigüedad): no se reordena. Si es False, la pantalla
     # muestra las categorías siempre de menor a mayor.
     ordered: bool = False
+    # Apartado (pestaña) donde se muestra; None = «Gráficas».
+    section: str | None = None
 
 
 class Column(BaseModel):
@@ -111,6 +113,8 @@ class Column(BaseModel):
     label: str
     type: Literal["text", "money", "number", "date", "percent", "days"] = "text"
     entity: Entity | None = None
+    # Fondo con intensidad proporcional al valor (p. ej. % de participación).
+    heat: bool = False
 
 
 class Table(BaseModel):
@@ -122,6 +126,10 @@ class Table(BaseModel):
     ai_include: bool = True
     # Si se define, cada fila con "_id" enlaza al registro en Odoo (modelo indicado).
     odoo_model: str | None = None
+    # Apartado (pestaña) donde se muestra; None = «Tablas».
+    section: str | None = None
+    # Renglones de totales fijos al pie (no se ordenan con la tabla).
+    footer: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ModuleKpis(BaseModel):

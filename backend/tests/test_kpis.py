@@ -243,3 +243,25 @@ def test_previous_period_comparison():
     last = f.date_from - timedelta(days=1)
     assert prev.date_from == last.replace(day=1)
     assert prev.date_to == min(last, prev.date_from + (f.date_to - f.date_from))
+
+
+def test_ventas_income_by_branch_and_day():
+    """Ingresos por sucursal (formato de Contabilidad): sin anticipos, refacciones en su renglón, totales al pie."""
+    data = base_data()
+    lines = data["account.move.line"]
+    for line in lines:
+        line["branch_office_id"] = [1, "01 Monterrey"]
+    lines.append({"id": 24, "move_id": [2, "F2"], "account_id": [37, "401-003-001 Ingresos - Refacciones"],
+                  "balance": -100, "price_total": 116, "date": lines[1]["date"], "parent_state": "posted",
+                  "exclude_from_invoice_tab": False, "company_id": [1, "PROSIC"], "branch_office_id": [1, "01 Monterrey"]})
+    t = next(t for t in run("ventas", data).tables if t.key == "ingresos_sucursal")
+    assert t.section == "Ingresos por sucursal"
+    rows = {r["sucursal"]: r for r in t.rows}
+    assert rows["01 Monterrey"]["total"] == 2800  # renta 2700 + seguro 300 − NC 200 (sin el anticipo de 500)
+    assert rows["90 Centro de Soporte al Producto (SAP)"]["total"] == 100
+    total, iva, acc, avg = t.footer
+    assert total["total"] == 2900 and total["pct"] == 100
+    assert iva["total"] == 3132 + 348 + 116 - 232
+    days = [c.key for c in t.columns if c.key.startswith("p_")]
+    assert len(days) == 2 and acc[days[-1]] == 2900 and avg[days[-1]] == 1450
+    assert next(c for c in t.columns if c.key == "pct").heat

@@ -305,6 +305,7 @@ COMMISSION_INCOME_ACCOUNTS = [
     "401-004-001",  # Ingresos - Venta de Equipo Nuevo
     "401-005-004",  # Ingresos - Certificaciones
     "401-005-005",  # Ingresos - Seguros 4%
+    "401-005-007",  # Ingresos - Otros (agregada dic-2026)
 ]
 COMMISSION_CREDIT_NOTE_ACCOUNTS = [
     "402-001-001",  # Renta - Notas de crédito, descuentos y bonificaciones
@@ -312,6 +313,12 @@ COMMISSION_CREDIT_NOTE_ACCOUNTS = [
 ]
 # Una nota de crédito con línea en esta cuenta es una APLICACIÓN DE ANTICIPO (cuenta como cobro).
 CUSTOMER_ADVANCE_ACCOUNTS = ["200-206-%"]
+# Ingresos por sucursal (Ventas, formato de Contabilidad): conceptos que se reportan en un renglón propio en lugar
+# de la sucursal de la línea. El primer patrón que coincide gana.
+INCOME_BRANCH_ROWS = [
+    ("401-003-%", "90 Centro de Soporte al Producto (SAP)"),  # refacciones, diagnósticos, servicio técnico…
+    ("401-001-005", "91 Equipo Sanitarios y Eventos"),
+]
 # Diarios que saldan facturas sin ser cobro ni cancelación (no excluyen la factura): diferencia cambiaria.
 COMMISSION_NEUTRAL_JOURNALS = ["CAMBI"]
 # Días máximos entre la emisión y el cobro total para que la factura comisione.

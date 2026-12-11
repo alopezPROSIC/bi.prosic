@@ -159,6 +159,34 @@ async def excel(body: RunIn, user: User = Depends(current_user), odoo: OdooClien
                     headers={"Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"})
 
 
+# ------------------------------------------------------------------ tablas propias en los módulos
+@router.get("/modulo/{module}")
+async def module_tables(module: str = Path(max_length=20), date_from: date | None = Query(None),
+                        date_to: date | None = Query(None), user: User = Depends(current_user),
+                        odoo: OdooClient = Depends(get_odoo), cache: Cache = Depends(get_cache),
+                        settings: Settings = Depends(runtime_settings)) -> dict[str, Any]:
+    """Consultas guardadas (propias o compartidas) marcadas para mostrarse en el módulo, ejecutadas con el periodo
+    del filtro del módulo. Requiere el permiso «datos» y acceso al módulo; el alcance del usuario aplica siempre."""
+    if not (user.can("datos") and user.can(module)):
+        return {"tablas": []}
+    pinned = [r for r in _store(settings).visible(user.username) if r.get("modulo") == module]
+
+    async def one(r: dict[str, Any]) -> dict[str, Any]:
+        out = {"id": r["id"], "nombre": r["nombre"], "descripcion": r.get("descripcion") or "",
+               "propietario": r["propietario"]}
+        try:
+            q = dx.Consulta.model_validate(r)
+            dated = q.periodo.preset != "sin_fecha" and date_from and date_to
+            res = await dx.run(odoo, cache, settings, q, _scope(user), preview=False,
+                               desde=date_from if dated else None, hasta=date_to if dated else None)
+            return {**out, "columnas": res["columnas"], "filas": res["filas"], "totales": res["totales"],
+                    "agrupado": res["agrupado"], "truncado": res["truncado"], "periodo": res["periodo"]}
+        except (dx.TooManyRows, PermissionError, ValueError, OdooError) as exc:
+            return {**out, "error": str(exc)}
+
+    return {"tablas": list(await asyncio.gather(*(one(r) for r in pinned)))}
+
+
 # ------------------------------------------------------------------ sincronización (administradores)
 class SyncIn(BaseModel):
     modulos: list[str]

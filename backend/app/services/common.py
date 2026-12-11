@@ -178,6 +178,19 @@ def group_month_key(group: dict[str, Any], gb: str) -> str | None:
     return None
 
 
+def group_date_key(group: dict[str, Any], gb: str) -> str | None:
+    """Fecha ISO de inicio del grupo de read_group con groupby 'campo:day|week|month…' (de __range o __domain)."""
+    name = gb.split(":")[0]
+    rng = (group.get("__range") or {}).get(name) or {}
+    if rng.get("from"):
+        return str(rng["from"])[:10]
+    for term in group.get("__domain", []) or []:
+        if isinstance(term, (list, tuple)) and len(term) == 3 and term[0] == name and term[1] == ">=":
+            return str(term[2])[:10]
+    key = group_month_key(group, gb)
+    return f"{key}-01" if key else None
+
+
 def months_between(d1: date, d2: date) -> list[str]:
     out, y, m = [], d1.year, d1.month
     while (y, m) <= (d2.year, d2.month):

@@ -5,7 +5,8 @@ import { IconCheck, IconChevronDown, IconChevronUp, IconDownload, IconPlus, Icon
 import { ErrorState } from "../components/States";
 import { useAuth } from "../hooks/useAuth";
 import { formatCell } from "../lib/format";
-import type { ColumnType, DataField, DataOp, DataPreset, DataQuery, DataResult, DataSource, SyncRun } from "../types/api";
+import type { ColumnType, DataField, DataOp, DataPreset, DataQuery, DataResult, DataSource, ModuleName, SyncRun } from "../types/api";
+import { MODULE_TITLES } from "./ModulePage";
 
 // ------------------------------------------------------------------ catálogos
 const PRESETS: { key: DataPreset; label: string }[] = [
@@ -432,7 +433,7 @@ function QueryEditor({ initial, sources, cap, onSaved, onDeleted }: {
                         {GRAN.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
                       </select>
                     )}
-                    <button className="rounded-full p-0.5 hover:bg-brand/20" onClick={() => set({ agrupar: { ...q.agrupar, campos: q.agrupar.campos.filter((_, j) => j !== i) }, orden: "" })} aria-label={`Quitar ${fd?.etiqueta ?? name}`}>
+                    <button className="rounded-full p-0.5 hover:bg-brand/20" onClick={() => set({ agrupar: { ...q.agrupar, campos: q.agrupar.campos.filter((_, j) => j !== i), pivote: q.agrupar.pivote && q.agrupar.campos.length > 2 }, orden: "" })} aria-label={`Quitar ${fd?.etiqueta ?? name}`}>
                       <IconX width={12} height={12} />
                     </button>
                   </span>
@@ -465,6 +466,22 @@ function QueryEditor({ initial, sources, cap, onSaved, onDeleted }: {
                   ))}
                 </div>
               </div>
+            )}
+            {q.agrupar.campos.length >= 2 && (
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={Boolean(q.agrupar.pivote)}
+                  onChange={(e) => set({ agrupar: { ...q.agrupar, pivote: e.target.checked } })}
+                />
+                <span>
+                  Tabla dinámica: «{label(q.agrupar.campos[q.agrupar.campos.length - 1].split(":")[0])}» como columnas
+                  <span className="block text-xs text-muted">
+                    P. ej. sucursal × día. El valor es la primera suma (o el número de registros), con total y % del total por renglón.
+                  </span>
+                </span>
+              </label>
             )}
           </div>
         </Section>
@@ -527,6 +544,20 @@ function QueryEditor({ initial, sources, cap, onSaved, onDeleted }: {
             <label className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={q.compartida} onChange={(e) => set({ compartida: e.target.checked })} />
               Compartida con quien tenga acceso a «Datos de Odoo»
+            </label>
+            <label className="flex items-center gap-2 text-sm">
+              <span className="text-xs text-ink-2">Mostrar en el módulo</span>
+              <select
+                className="input"
+                value={q.modulo ?? ""}
+                onChange={(e) => set({ modulo: (e.target.value || null) as ModuleName | null })}
+                title="Aparece en el apartado «Mis tablas» del módulo y sigue su filtro de fechas"
+              >
+                <option value="">— Solo aquí —</option>
+                {(Object.keys(MODULE_TITLES) as ModuleName[]).map((m) => (
+                  <option key={m} value={m}>{MODULE_TITLES[m]}</option>
+                ))}
+              </select>
             </label>
           </div>
         </Section>
@@ -603,7 +634,8 @@ function QueriesTab() {
                 <div className={`truncate text-sm ${selected?.key === c.id ? "font-semibold text-brand" : "font-medium"}`}>{c.nombre}</div>
                 <div className="truncate text-xs text-muted">
                   {srcLabel(c.fuente)}
-                  {c.agrupar.campos.length ? " · agrupada" : ""}
+                  {c.agrupar.campos.length ? (c.agrupar.pivote ? " · dinámica" : " · agrupada") : ""}
+                  {c.modulo ? ` · en ${MODULE_TITLES[c.modulo]}` : ""}
                   {!c.compartida && " · privada"}
                 </div>
               </button>
