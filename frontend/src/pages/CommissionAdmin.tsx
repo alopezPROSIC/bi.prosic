@@ -866,7 +866,7 @@ function RulesEditor({ initial, onSaved }: { initial: CommissionPlan; onSaved: (
     <div className="space-y-4">
       <Section
         title="1 · Cuentas que comisionan"
-        hint="Solo el ingreso (sin IVA) de las cuentas marcadas forma la base de comisión. Si no marcas ninguna, comisionan todas las cuentas de la lista de Finanzas."
+        hint="Solo el ingreso (sin IVA) de las cuentas marcadas forma la base de comisión. Si no marcas ninguna, comisionan todas las cuentas 4xx."
       >
         {income.length ? (
           <AccountChecks accounts={income} value={d.cuentas} onChange={(c) => setD({ cuentas: c })} />
@@ -883,7 +883,7 @@ function RulesEditor({ initial, onSaved }: { initial: CommissionPlan; onSaved: (
             </select>
           </label>
           <label className="text-sm">
-            <span className="mb-1 block text-xs text-ink-2">Días máximos entre la emisión y el cobro total</span>
+            <span className="mb-1 block text-xs text-ink-2">Días máximos de vencida al cobro (cuentan desde el vencimiento, no la emisión)</span>
             <Num value={d.max_dias} onChange={(v) => setD({ max_dias: Math.round(v ?? 365) })} step="1" />
           </label>
         </div>

@@ -250,7 +250,7 @@ function InvoiceList({ title, rows, open, maxDias }: { title: string; rows: Comm
                 <span className="min-w-0">
                   <span className="block truncate">{f.cliente}</span>
                   <span className="block text-[11px] text-muted">
-                    {f.factura} · {open ? `${f.dias ?? "—"} días · cobrado ${pct(f.cobrado_pct, 0)}` : `cobrada ${date(f.fecha_cobro)}`}
+                    {f.factura} · {open ? `${f.dias ? `${f.dias} días vencida` : "al corriente"} · cobrado ${pct(f.cobrado_pct, 0)}` : `cobrada ${date(f.fecha_cobro)}`}
                     {f.traspaso && ` · traspasada de ${f.traspaso}`}
                   </span>
                   {risky && (
@@ -374,7 +374,7 @@ export function CommissionPanel() {
           label="Comisión en riesgo"
           value={money(r.riesgo_comision)}
           tone={r.riesgo_comision > 0 ? "bad" : undefined}
-          sub={`Facturas por ${money(r.riesgo_base)} cumplen ${data.max_dias} días en menos de 60`}
+          sub={`Facturas por ${money(r.riesgo_base)} cumplen ${data.max_dias} días de vencidas en menos de 60`}
         />
       </div>
 

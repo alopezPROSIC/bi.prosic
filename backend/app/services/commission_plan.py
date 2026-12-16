@@ -199,13 +199,13 @@ class Regla(BaseModel):
 
 class Depuracion(BaseModel):
     """Reglas de saneamiento de datos que se aplican a las facturas cobradas antes del cálculo (Fase 03)."""
-    # Cuentas de ingreso cuyo importe comisiona (códigos o patrones con %). Vacío = toda la lista de Finanzas.
+    # Cuentas de ingreso cuyo importe comisiona (códigos o patrones con %). Vacío = todas las cuentas 4xx.
     cuentas: list[str] = Field(default_factory=list, max_length=50)
     # Notas de crédito registradas en cuentas que no se eligieron (p. ej. 402-001-001 «Renta - NC»):
     # prorrateo = se descuenta la parte proporcional al ingreso que comisiona; todas = se descuentan completas;
     # ninguna = no se descuentan.
     notas_credito: Literal["prorrateo", "todas", "ninguna"] = "prorrateo"
-    max_dias: int = Field(default=365, ge=1, le=3650)  # días máximos entre emisión y cobro total
+    max_dias: int = Field(default=365, ge=1, le=3650)  # días máximos de vencida al cobro total (desde el vencimiento)
     reglas: list[Regla] = Field(default_factory=list, max_length=300)
 
     @field_validator("cuentas")
@@ -545,7 +545,7 @@ def depurar(plan: Plan, invoices: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if mk in AUTO_REASONS:
             motivo = AUTO_REASONS[mk]
         elif r.get("dias") is not None and r["dias"] > dep.max_dias:
-            motivo = f"Cobrada más de {dep.max_dias} días después de la emisión"
+            motivo = f"Cobrada más de {dep.max_dias} días después del vencimiento"
         excl = next((x for x in rules if x.accion == "excluir" and _rule_matches(x, r)), None)
         if excl:
             motivo = f"Regla: {excl.motivo}"

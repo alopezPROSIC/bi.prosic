@@ -116,7 +116,7 @@ def render_statement(k: ModuleKpis, month: str, odoo_id: int, settings: Settings
     cuentas = cuentas_label(p.cuentas if p and p.cuentas else dep.cuentas)
     parts.append("<p style=\"color:#6b7280;font-size:12px;margin-top:18px\">Base = ingresos (sin IVA) de "
                  f"{e(cuentas)} de facturas cobradas al 100 % en el mes con dinero o anticipo, menos sus notas de "
-                 f"crédito; no cuentan facturas con más de {dep.max_dias} días al cobro. Incluye los traspasos y ajustes "
+                 f"crédito; no cuentan facturas cobradas con más de {dep.max_dias} días de vencidas. Incluye los traspasos y ajustes "
                  "autorizados en las reglas de comisiones. Dudas: Finanzas – Cuentas por Cobrar. "
                  "Generado automáticamente por PROSIC BI.</p></div>")
     return f"PROSIC · Comisiones {month_label(month)} · {v.nombre}", "".join(parts)
@@ -227,7 +227,7 @@ def build_xlsx(k: ModuleKpis, settings: Settings, title: str) -> bytes:
               {"p": "Notas de crédito en otras cuentas", "v": {"prorrateo": "Se descuenta la parte proporcional",
                                                                "todas": "Se descuentan completas",
                                                                "ninguna": "No se descuentan"}[dep.notas_credito]},
-              {"p": "Días máximos entre emisión y cobro", "v": dep.max_dias},
+              {"p": "Días máximos de vencida al cobro (desde el vencimiento)", "v": dep.max_dias},
               {"p": "Generado", "v": k.generated_at.astimezone(ZoneInfo(settings.ODOO_TZ)).strftime("%Y-%m-%d %H:%M")}]
     sheet("Parámetros", [("p", "Parámetro", "text"), ("v", "Valor", "text")], params)
     buf = io.BytesIO()

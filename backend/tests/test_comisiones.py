@@ -27,7 +27,7 @@ def build_data() -> dict:
                 {"id": ACC["cxc"], "code": "110-105-001", "internal_type": "receivable"},
                 {"id": ACC["iva"], "code": "200-209-001", "internal_type": "other"},
                 {"id": ACC["anticipo"], "code": "200-206-001", "internal_type": "other"},
-                {"id": ACC["accesorios"], "code": "401-005-009", "internal_type": "other"}]
+                {"id": ACC["accesorios"], "code": "701-001-001", "internal_type": "other"}]
     journals = [{"id": 1, "type": "sale", "code": "FMTY"}, {"id": 2, "type": "bank", "code": "BX947"},
                 {"id": 3, "type": "general", "code": "DR"}, {"id": 4, "type": "sale", "code": "NCMTY"}]
     moves, lines, partials = [], [], []
@@ -85,7 +85,7 @@ def build_data() -> dict:
     move(16, "FMTY/8", "out_invoice", D(60)); line(161, 16, ACC["renta"], credit=700); line(162, 16, ACC["cxc"], debit=812, matched=[109])
     move(17, "BX947/6", "entry", D(45), journal=2); line(171, 17, ACC["cxc"], credit=812, journal=2)
     pay(109, 162, 171, 812, D(45))
-    # I: renta de accesorios (401-005-009, NO está en la lista) cobrada → se ignora
+    # I: ingreso en una cuenta que no es 4xx (701-001-001) cobrado → se ignora
     move(18, "FMTY/9", "out_invoice", D(10)); line(181, 18, ACC["accesorios"], credit=50); line(182, 18, ACC["cxc"], debit=58, matched=[110])
     move(19, "BX947/7", "entry", D(4), journal=2); line(191, 19, ACC["cxc"], credit=58, journal=2)
     pay(110, 182, 191, 58, D(4))
@@ -120,7 +120,7 @@ def test_commission_base_follows_document_rules():
 def test_excluded_invoices_have_reason():
     exc = {r["factura"]: r["motivo"] for r in tables(run())["facturas_excluidas"].rows}
     assert exc == {"FMTY/3": "Saldada con póliza de diario (cancelación / ajuste, no es cobro)",
-                   "FMTY/4": "Cobrada más de 365 días después de la emisión"}
+                   "FMTY/4": "Cobrada más de 365 días después del vencimiento"}
 
 
 def test_base_by_seller_and_branch():
@@ -133,7 +133,7 @@ def test_billing_detail_is_rental_lines_by_accounting_date():
     t = tables(run())["detalle_facturacion"]
     asientos = {r["asiento"] for r in t.rows}
     assert "FMTY/5" in asientos  # maniobra: está en la lista
-    assert "FMTY/9" not in asientos  # renta de accesorios: no está en la lista
+    assert "FMTY/9" not in asientos  # cuenta 7xx: no es de ingresos 4xx
     assert "FMTY/4" not in asientos  # emitida hace 400 días: fuera del periodo contable
     nc = next(r for r in t.rows if r["asiento"] == "NCMTY/2")
     assert nc["neto"] == -100 and nc["debito"] == 100
@@ -159,4 +159,41 @@ def test_base_by_account_matches_finance_list():
     assert rows["401-002-001"]["base"] == 100  # maniobra de E
     assert rows["402-001-001"]["base"] == -100  # nota de crédito de G
     assert rows["Total"]["base"] == 2500
-    assert "401-005-009" not in rows
+    assert "701-001-001" not in rows
+
+
+def test_every_4xx_account_is_taken_from_odoo():
+    """Dic-2026: no hay lista fija; una cuenta 4xx nueva (p. ej. 401-004-002 Venta de Equipo Usado) entra sola."""
+    from app.services.comisiones import _accounts
+    from app.services.common import Ctx
+
+    data = build_data()
+    data["account.account"] += [{"id": 9001, "code": "401-004-002", "internal_type": "other"},
+                                {"id": 9002, "code": "402-001-004", "internal_type": "other"}]
+    ctx = Ctx(odoo=FakeOdoo(data, relations=RELATIONS), filters=KpiFilters(date_from=date(2026, 10, 1), date_to=TODAY),
+              tz="America/Mexico_City")
+    accs = asyncio.run(_accounts(ctx))
+    assert {ACC["renta"], ACC["maniobra"], ACC["nc_renta"], 9001, 9002} <= accs["income"]
+    assert ACC["accesorios"] not in accs["income"] and ACC["cxc"] not in accs["income"]
+
+
+def test_days_count_from_due_date_not_issue(monkeypatch):
+    """César Nava, dic-2026: el límite cuenta DESPUÉS del vencimiento. Crédito a 120 días cobrado el día 121 = 1 día vencida."""
+    import test_comisiones as me
+    from app.services.comisiones import days_past_due
+
+    assert days_past_due("2026-05-02", "2026-05-01", "2026-01-01") == 1  # emitida el 1-ene, vence el 1-may (120 días)
+    assert days_past_due("2026-04-01", "2026-05-01", "2026-01-01") == 0  # cobrada antes de vencer
+    assert days_past_due("2026-05-02", None, "2026-01-01") == 121  # sin vencimiento: de contado, desde la emisión
+
+    original = me.build_data
+
+    def with_credit():
+        data = original()
+        next(x for x in data["account.move"] if x["name"] == "FMTY/4")["invoice_date_due"] = D(100)  # emitida hace 400
+        return data
+    monkeypatch.setattr(me, "build_data", with_credit)
+    t = tables(run())
+    assert "FMTY/4" not in {r["factura"] for r in t["facturas_excluidas"].rows}
+    row = next(r for r in t["facturas_comisionan"].rows if r["factura"] == "FMTY/4")
+    assert row["fecha_vencimiento"] == D(100) and row["dias"] < 365

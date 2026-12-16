@@ -10,7 +10,7 @@ que quedaron COBRADAS AL 100 % en ese mes, con estas reglas del documento:
   esas facturas como «Revertido» en lugar de «Pagado»: aquí se reconocen solas.
 - No cuentan: cancelaciones al 100 % con nota de crédito, ni facturas saldadas con póliza del Diario de
   operaciones varias (Odoo las muestra «Pagadas»).
-- Emisión no mayor a 365 días al momento del cobro.
+- Cobrada a no más de 365 días de su VENCIMIENTO (no de la emisión): con crédito a 120 días, el día 121 lleva 1 día vencida.
 - Cada factura cuenta UNA vez: en el mes en que quedó saldada (nunca en meses anteriores ni posteriores).
 Solo lectura sobre Odoo.
 """
@@ -34,7 +34,7 @@ REASONS = {
     "nc_100": "Cancelada con nota de crédito (100 %)",
     "poliza": "Saldada con póliza de diario (cancelación / ajuste, no es cobro)",
     "mixta": "Saldada en parte con póliza de diario: revisar",
-    "mas_365": "Cobrada más de 365 días después de la emisión",
+    "mas_365": "Cobrada más de 365 días después del vencimiento",
 }
 KIND_LABEL = {"dinero": "Dinero", "anticipo": "Aplicación de anticipo", "nc": "Nota de crédito",
               "poliza": "Póliza de diario", "neutral": "Diferencia cambiaria"}
@@ -65,7 +65,7 @@ async def _moves(ctx: Ctx, ids: set[int]) -> dict[int, dict[str, Any]]:
     rows = await ctx.odoo.search_read(
         "account.move", [("id", "in", sorted(ids))],
         ["name", "move_type", "invoice_date", "date", "ref", "partner_id", "invoice_user_id", "branch_office_id",
-         "payment_state", "amount_total_signed", "amount_residual_signed", "journal_id", "state"], limit=len(ids))
+         "invoice_date_due", "payment_state", "amount_total_signed", "amount_residual_signed", "journal_id", "state"], limit=len(ids))
     return {r["id"]: r for r in rows}
 
 
@@ -181,6 +181,17 @@ async def _settlement(ctx: Ctx, accs: dict[str, Any], inv_ids: set[int], gross: 
     return settle, refund_by_acc
 
 
+def days_past_due(paid: str | None, due: str | None, issued: str | None) -> int | None:
+    """Días que la factura llevaba VENCIDA al cobrarse (desde la fecha de vencimiento; 0 si se cobró a tiempo).
+
+    César Nava, dic-2026: el límite de días cuenta después del vencimiento, no de la emisión. Sin fecha de vencimiento
+    se usa la de emisión (factura de contado)."""
+    try:
+        return max(0, (date.fromisoformat(paid) - date.fromisoformat(due or issued)).days)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def _exclusion(a: dict[str, float], dias: int | None) -> str | None:
     cash = a["dinero"] + a["anticipo"]
     if cash <= TOL:
@@ -240,6 +251,7 @@ async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -
             nc = sum(accounts.values()) - income
             cc = max(cc_by_inv[iid].items(), key=lambda kv: abs(kv[1]))[0]
             row = {"_id": iid, "factura": m["name"], "fecha_factura": m["invoice_date"] or m["date"],
+                   "fecha_vencimiento": m.get("invoice_date_due") or m["invoice_date"] or m["date"],
                    "fecha_cobro": s["last"], "cliente": m2o_label(m["partner_id"]),
                    "vendedor": m2o_label(m["invoice_user_id"]) or "Sin vendedor", "vendedor_id": m2o_id(m["invoice_user_id"]),
                    "sucursal": m2o_label(m["branch_office_id"]) or "Sin sucursal", "sucursal_id": m2o_id(m["branch_office_id"]),
@@ -248,10 +260,7 @@ async def collected(ctx: Ctx, accs: dict[str, Any], period: tuple[date, date]) -
                    "cobro": ", ".join(KIND_LABEL[k] for k in sorted(s["kinds"])), "estado_pago": m["payment_state"],
                    # desglose por cuenta (para la depuración: cuentas que comisionan y notas de crédito)
                    "cuentas": _by_code(accs, accounts), "ingreso": _by_code(accs, income_by_inv[iid])}
-            try:
-                row["dias"] = (date.fromisoformat(s["last"]) - date.fromisoformat(row["fecha_factura"])).days
-            except (TypeError, ValueError):
-                row["dias"] = None
+            row["dias"] = days_past_due(s["last"], row["fecha_vencimiento"], row["fecha_factura"])
             reason = _exclusion(s["amounts"], row["dias"])
             if reason:
                 excluded.append({**row, "motivo": REASONS[reason], "motivo_key": reason})
@@ -324,10 +333,7 @@ async def _later_refunds(ctx: Ctx, accs: dict[str, Any], d0: str, d1: str, gross
         o, s = orig.get(oid), settle.get(oid)
         if not o or not s or abs(num(o["amount_residual_signed"])) > TOL or not s["last"] or s["last"] > r["date"]:
             continue  # la factura original aún no comisiona (o no se saldó antes de la nota)
-        try:
-            dias = (date.fromisoformat(s["last"]) - date.fromisoformat(o["invoice_date"] or o["date"])).days
-        except (TypeError, ValueError):
-            dias = None
+        dias = days_past_due(s["last"], o.get("invoice_date_due"), o["invoice_date"] or o["date"])
         if _exclusion(s["amounts"], dias):
             continue  # la factura original no comisionó: su nota de crédito tampoco resta
         if allowed and m2o_id(o["branch_office_id"]) not in allowed:
@@ -374,7 +380,7 @@ async def _phase01_cached(ctx: Ctx) -> dict[str, Any]:
     from .registry import seconds_until_sync
 
     cache = getattr(ctx, "cache", None)
-    key = make_key("comis-f8", ctx.filters.model_dump(mode="json"),
+    key = make_key("comis-f10", ctx.filters.model_dump(mode="json"),
                    getattr(ctx.settings, "COMMISSION_GROSSUP_PARTNERS", ""))
     if cache is not None:
         hit = await cache.get_json(key)
@@ -430,7 +436,7 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
         card("facturas_cobradas", "Facturas que comisionan", len([r for r in inc if not r.get("posterior")]),
              len([r for r in res_prev["included"] if not r.get("posterior")]) if res_prev else None, unit="count"),
         card("facturas_excluidas", "Facturas saldadas que NO comisionan", len(exc), unit="count", higher_is_better=False,
-             hint="Cancelaciones, pólizas o cobro +365 días: ver tabla"),
+             hint="Cancelaciones, pólizas o cobro +365 días vencida: ver tabla"),
         card("facturacion_comision", "Facturación del periodo en cuentas de comisión (neta)", billed,
              hint="Apuntes de las cuentas de comisión por fecha contable"),
         card("nc_comision", "Notas de crédito del periodo", credit_notes, higher_is_better=False),
@@ -440,7 +446,7 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
 
     charts: list[Chart] = []  # base por vendedor/sucursal: con la base comisionable (subtotal), en calc_section
 
-    # Cuentas: base cobrada vs facturado del periodo, en el orden de la lista de Finanzas.
+    # Cuentas: base cobrada vs facturado del periodo, por código de cuenta.
     billed_by_acc: dict[int, float] = defaultdict(float)
     for l in detail:
         billed_by_acc[m2o_id(l["account_id"])] += _net(l)
@@ -452,7 +458,8 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
     money = lambda k, l: Column(key=k, label=l, type="money")  # noqa: E731
     inv_cols = [Column(key="factura", label="Factura"), Column(key="fecha_factura", label="Fecha factura", type="date"),
                 Column(key="fecha_cobro", label="Fecha de cobro (saldada)", type="date"),
-                Column(key="dias", label="Días a cobro", type="number"),
+                Column(key="fecha_vencimiento", label="Vencimiento", type="date"),
+                Column(key="dias", label="Días vencida al cobro", type="number"),
                 Column(key="cliente", label="Cliente", entity="cliente"),
                 Column(key="vendedor", label="Vendedor", entity="vendedor"), Column(key="sucursal", label="Sucursal"),
                 Column(key="centro_costo", label="Centro de costo"), money("ingreso", "Ingreso facturado"),
@@ -479,9 +486,9 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
                        Column(key="centro_costo", label="Centro de costo"), Column(key="estado_pago", label="Estado de pago")],
               rows=[_detail_row(l, dmoves.get(m2o_id(l["move_id"]), {})) for l in detail]),
     ]
-    ctx.note("Cuentas de comisión (lista de Finanzas): " + ", ".join(M.COMMISSION_INCOME_ACCOUNTS + M.COMMISSION_CREDIT_NOTE_ACCOUNTS)
+    ctx.note("Cuentas de comisión (lista de Finanzas): todas las cuentas 4xx del catálogo de Odoo (las nuevas entran solas)"
              + ". La factura comisiona en el mes en que queda saldada al 100 % con dinero (bancos, caja, compensaciones, "
-             "pasarelas) o con aplicación de anticipo, si no pasaron más de 365 días desde su emisión.")
+             "pasarelas) o con aplicación de anticipo, si no pasaron más de 365 días desde su vencimiento.")
     ctx.note("Las facturas con anticipo aplicado (Odoo las marca «Revertido») y las canceladas con póliza de diario "
              "(Odoo las marca «Pagado») se clasifican automáticamente; revisa la tabla de excluidas.")
     uplift = sum(r.get("ajuste_cliente") or 0 for r in inc)
@@ -494,7 +501,7 @@ async def _phase01(ctx: Ctx) -> tuple[list[KpiCard], list[Chart], list[Table], l
                  f"${-sum(r['base'] for r in later):,.2f} al vendedor de la factura original en el mes en que se emiten.")
     if ctx.filters.branch_id or ctx.filters.allowed_branch_ids:
         ctx.note("Filtrado por la sucursal de la factura.")
-    calc_keys = ("_id", "factura", "fecha_factura", "fecha_cobro", "dias", "cliente", "base", "vendedor", "vendedor_id",
+    calc_keys = ("_id", "factura", "fecha_factura", "fecha_vencimiento", "fecha_cobro", "dias", "cliente", "base", "vendedor", "vendedor_id",
                  "sucursal", "sucursal_id", "centro_costo", "cuentas", "ingreso", "motivo_key", "posterior")
     return cards, charts, tables, [{k: r.get(k) for k in calc_keys} for r in calc_inc], calc_months
 
@@ -729,7 +736,9 @@ async def month_snapshot(ctx: Ctx, month: str) -> dict[str, Any]:
 
 DEPURADAS_COLS = [
     Column(key="factura", label="Factura"), Column(key="fecha_factura", label="Fecha factura", type="date"),
-    Column(key="fecha_cobro", label="Fecha de cobro", type="date"), Column(key="dias", label="Días a cobro", type="number"),
+    Column(key="fecha_vencimiento", label="Vencimiento", type="date"),
+    Column(key="fecha_cobro", label="Fecha de cobro", type="date"),
+    Column(key="dias", label="Días vencida al cobro", type="number"),
     Column(key="cliente", label="Cliente", entity="cliente"),
     Column(key="vendedor_original", label="Vendedor en Odoo", entity="vendedor"),
     Column(key="vendedor", label="Comisiona a", entity="vendedor"),
@@ -767,7 +776,7 @@ def real_observations(obs: str) -> list[str]:
 
 
 def depurated_row(r: dict[str, Any], cuentas: list[str] | None = None, puestos_propios: bool = False) -> dict[str, Any]:
-    keys = ("_id", "factura", "fecha_factura", "fecha_cobro", "dias", "cliente", "vendedor_original", "vendedor",
+    keys = ("_id", "factura", "fecha_factura", "fecha_vencimiento", "fecha_cobro", "dias", "cliente", "vendedor_original", "vendedor",
             "vendedor_id", "sucursal_original", "sucursal", "sucursal_id", "centro_costo", "participacion",
             "base_comisionable", "estado", "motivo", "regla")
     out = {k: r.get(k) for k in keys}

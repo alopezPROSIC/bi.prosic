@@ -92,34 +92,36 @@ async def odoo_sellers(_: User = Depends(require_admin), odoo: OdooClient = Depe
 @router.get("/cuentas")
 async def accounts(_: User = Depends(require_admin), odoo: OdooClient = Depends(get_odoo),
                    cache: Cache = Depends(get_cache)) -> dict[str, Any]:
-    """Cuentas de ingreso de la lista de Finanzas (para elegir cuáles comisionan). Una consulta, en caché 1 día."""
-    key = "prosic:comis-cuentas"
+    """Cuentas de ingreso (todas las 4xx del catálogo de Odoo) para elegir cuáles comisionan. En caché 1 día."""
+    key = "prosic:comis-cuentas-4xx"
     hit = await cache.get_json(key)
     if hit:
         return hit
     from fnmatch import fnmatch
 
-    patterns = M.COMMISSION_INCOME_ACCOUNTS + M.COMMISSION_CREDIT_NOTE_ACCOUNTS
+    def matches(code: str, patterns: list[str]) -> bool:
+        return any(fnmatch(code, p.replace("%", "*")) for p in patterns)
     names: dict[str, str] = {}
     try:
         for a in await odoo.search_read("account.account", [], ["code", "name"], limit=20000):
-            if any(fnmatch(a.get("code") or "", p.replace("%", "*")) for p in patterns):
-                names[a["code"]] = a.get("name") or ""
+            code = a.get("code") or ""
+            if matches(code, M.COMMISSION_INCOME_ACCOUNTS + M.COMMISSION_CREDIT_NOTE_ACCOUNTS):
+                names[code] = a.get("name") or ""
     except OdooError:
-        pass  # sin Odoo se muestran solo los códigos
+        pass  # sin Odoo se muestran solo los grupos
 
     def is_nc(code: str) -> bool:
-        return any(fnmatch(code, p.replace("%", "*")) for p in M.COMMISSION_CREDIT_NOTE_ACCOUNTS)
-    # Un patrón (p. ej. 401-001-% = todas las rentas) se ofrece como opción propia, seguido de sus cuentas.
+        return matches(code, M.COMMISSION_CREDIT_NOTE_ACCOUNTS)
+    # Cada grupo (p. ej. 401-001-% = todas las rentas) va como opción propia, antes de sus cuentas.
     rows: list[dict[str, Any]] = []
-    for p in patterns:
-        if "%" in p:
-            rows.append({"code": p, "nombre": "Todas las rentas" if p == "401-001-%" else f"Todas las {p}",
-                         "nota_credito": is_nc(p)})
-            rows += [{"code": c, "nombre": n, "nota_credito": is_nc(c)} for c, n in sorted(names.items())
-                     if fnmatch(c, p.replace("%", "*"))]
-        else:
-            rows.append({"code": p, "nombre": names.get(p, ""), "nota_credito": is_nc(p)})
+    pending = sorted(names.items())
+    for code, name in pending:
+        group = next((g for g in M.COMMISSION_ACCOUNT_GROUPS if fnmatch(code, g.replace("%", "*"))), None)
+        if group and not any(r["code"] == group for r in rows):
+            rows.append({"code": group, "nombre": M.COMMISSION_ACCOUNT_GROUPS[group], "nota_credito": is_nc(group)})
+        rows.append({"code": code, "nombre": name, "nota_credito": is_nc(code)})
+    if not rows:
+        rows = [{"code": g, "nombre": n, "nota_credito": is_nc(g)} for g, n in M.COMMISSION_ACCOUNT_GROUPS.items()]
     out = {"cuentas": rows}
     if names:
         await cache.set_json(key, out, 86400)

@@ -15,7 +15,8 @@ from .. import odoo_mapping as M
 from .commission_plan import (Plan, base_for, calculate, depurar, depurar_pagado, get_plan_store, month_label,
                               puesto_cuentas, tramo)
 from .common import Ctx, m2o_id, m2o_label, num
-from .comisiones import _accounts, _branch_domain, _by_code, _moves, _phase01_cached, local_today, occupancy_fn
+from .comisiones import (_accounts, _branch_domain, _by_code, _moves, _phase01_cached, days_past_due, local_today,
+                         occupancy_fn)
 
 RISK_WINDOW = 60  # días antes de cumplir el máximo para avisar
 NEAR_TIER = 0.15  # avisar si al vendedor le falta menos de este % de su meta para subir de tramo
@@ -28,7 +29,7 @@ async def open_invoices(ctx: Ctx) -> list[dict[str, Any]]:
     from ..cache import make_key
     from .registry import seconds_until_sync
 
-    key = make_key("comis-abiertas", ctx.branch_ids())
+    key = make_key("comis-abiertas-v2", ctx.branch_ids())
     cache = getattr(ctx, "cache", None)
     if cache is not None:
         hit = await cache.get_json(key)
@@ -55,13 +56,10 @@ async def open_invoices(ctx: Ctx) -> list[dict[str, Any]]:
     for mid, m in moves.items():
         income = by_inv[mid]
         inv_date = m.get("invoice_date") or m.get("date")
-        try:
-            dias = (today - date.fromisoformat(inv_date)).days
-        except (TypeError, ValueError):
-            dias = None
+        dias = days_past_due(today.isoformat(), m.get("invoice_date_due"), inv_date)  # días de vencida a hoy
         total = abs(num(m.get("amount_total_signed")))
         out.append({
-            "_id": mid, "factura": m["name"], "fecha_factura": inv_date, "vence": m.get("invoice_date_due"),
+            "_id": mid, "factura": m["name"], "fecha_factura": inv_date, "fecha_vencimiento": m.get("invoice_date_due") or inv_date,
             "fecha_cobro": today.isoformat(), "dias": dias, "cliente": m2o_label(m["partner_id"]),
             "vendedor": m2o_label(m["invoice_user_id"]) or "Sin vendedor", "vendedor_id": m2o_id(m["invoice_user_id"]),
             "sucursal": m2o_label(m["branch_office_id"]) or "Sin sucursal", "sucursal_id": m2o_id(m["branch_office_id"]),
@@ -196,8 +194,10 @@ async def build_panel(ctx: Ctx) -> dict[str, Any]:
             pot[vid]["riesgo"] += b
         pot[vid]["facturas"].append({"factura": r["factura"], "cliente": r["cliente"], "fecha_factura": r["fecha_factura"],
                                      "dias": d, "base": round(b, 2), "saldo": r["saldo"], "cobrado_pct": r["cobrado_pct"],
-                                     "limite": (date.fromisoformat(r["fecha_factura"]) + timedelta(days=dep.max_dias)).isoformat()
-                                     if r.get("fecha_factura") else None})
+                                     "fecha_vencimiento": r.get("fecha_vencimiento"),
+                                     "limite": (date.fromisoformat(r.get("fecha_vencimiento") or r["fecha_factura"])
+                                                + timedelta(days=dep.max_dias)).isoformat()
+                                     if r.get("fecha_vencimiento") or r.get("fecha_factura") else None})
     for vid, p in pot.items():
         if vid not in by_seller and p["base"] > 0:
             v = plan.vendedor(vid)
